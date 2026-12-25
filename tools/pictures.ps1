@@ -39,3 +39,6 @@ Start-Sleep 2; $p.Refresh(); $w = $p.MainWindowHandle
 Shot 'again'
 if ($p.HasExited) { throw 'it did not open its own file' }
 $p.CloseMainWindow() | Out-Null; $p.WaitForExit(5000) | Out-Null
+# The icon Windows shows for the file.
+$icon = [System.Drawing.Icon]::ExtractAssociatedIcon($Exe)
+$icon.ToBitmap().Save((Join-Path $Out 'icon.png'))

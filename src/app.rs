@@ -126,6 +126,17 @@ enum Look {
     Off,
 }
 
+/// What lies under the mouse, for Windows: it moves, sizes and closes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Part {
+    Min,
+    Max,
+    Close,
+    /// Empty bar: the window is held here.
+    Grip,
+    Inside,
+}
+
 pub struct App {
     pub w: f32,
     pub h: f32,
@@ -156,6 +167,10 @@ pub struct App {
     focus: Option<Act>,
     party: Option<u64>,
     damage: Vec<Rect>,
+    /// The game whose picture the start menu shows.
+    front: usize,
+    pub maximised: bool,
+    part: Option<Part>,
     /// Where the focus ring was drawn last.
     ring: Option<Rect>,
 }
@@ -200,6 +215,9 @@ impl App {
             focus: None,
             party: None,
             damage: Vec::new(),
+            front: 0,
+            maximised: false,
+            part: None,
             ring: None,
         }
     }
@@ -245,11 +263,6 @@ impl App {
     /// A card's place with the shadow it can throw.
     fn touch_card(&mut self, r: Rect) {
         self.touch(r.grow(r.w * 0.26));
-    }
-
-    /// The colour of the window's own title bar.
-    pub fn edge(&self) -> Color {
-        TABLES[self.color].1
     }
 
     pub fn title(&self) -> &'static str {
@@ -366,6 +379,7 @@ impl App {
         self.reset();
         self.game = Game::None;
         self.home = true;
+        self.front = game_of(self.mode);
         self.dropped = None;
         self.all();
     }
@@ -529,8 +543,8 @@ impl App {
         self.toast = Some((text, self.now + TOAST_TIME as u64));
     }
     fn toast_rect(&self) -> Rect {
-        let h = 44.0 * self.s;
-        Rect::new(0.0, self.h - h - S6 * self.s, self.w, h + S4 * self.s)
+        let h = (CONTROL + S6 * 2.0) * self.s;
+        Rect::new(0.0, self.h - h, self.w, h)
     }
 
     /// After anything that can end a game.
@@ -667,7 +681,7 @@ impl App {
         };
         let gap = 0.17;
         let wide = (self.w - 2.0 * S6 * s) / (n + (n - 1.0) * gap);
-        let high = (self.h - (BAR + S6 + S4) * s) / (TALL / 100.0 * 4.3);
+        let high = (self.h - (BAR + S6 + FOOT) * s) / (TALL / 100.0 * 4.3);
         let cw = wide.min(high).min(168.0 * s).max(20.0).floor();
         let ch = (cw * TALL / 100.0).floor();
         let step = (cw * (1.0 + gap)).min((self.w - 2.0 * S6 * s - cw) / (n - 1.0)).floor();
@@ -712,7 +726,7 @@ impl App {
                 Role::Column => {
                     let step = |c: &Card| if crate::cards::up(*c) { 0.255 } else { 0.115 } * base.h;
                     let long: f32 = cards.iter().rev().skip(1).map(step).sum();
-                    let room = self.h - S4 * self.s - base.y - base.h;
+                    let room = self.h - FOOT * self.s - base.y - base.h;
                     let k = (room / long.max(1.0)).min(1.0);
                     let mut y = base.y;
                     for c in cards {
@@ -900,7 +914,7 @@ impl App {
             return Rect::new(0.0, 0.0, 1.0, 1.0);
         };
         let (top, s) = ((BAR + S4) * self.s, self.s);
-        let room = (self.w - 2.0 * S6 * s, self.h - top - S6 * s);
+        let room = (self.w - 2.0 * S6 * s, self.h - top - FOOT * s);
         let k = (room.0 / f.w as f32).min(room.1 / f.h as f32).min(58.0 * s).floor().max(8.0);
         let x = ((self.w - k * f.w as f32) / 2.0).floor();
         let y = (top + (room.1 - k * f.h as f32) / 2.0).floor();
@@ -928,7 +942,7 @@ impl App {
         };
         let (cols, rows) = if w.layout == 0 { (12.0, 8.0) } else { (13.0, 6.0) };
         let (top, s) = ((BAR + S4) * self.s, self.s);
-        let room = (self.w - 2.0 * S6 * s, self.h - top - S6 * s);
+        let room = (self.w - 2.0 * S6 * s, self.h - top - FOOT * s);
         let tw = (room.0 / (cols + 0.6))
             .min(room.1 / ((rows + 0.6) * 1.28))
             .min(92.0 * s)
@@ -993,7 +1007,7 @@ impl App {
         self.clear_hint();
         self.all();
         if !ok {
-            self.say("These last tiles lie on each other. Undo a few.");
+            self.say("The last tiles are stacked on each other. Undo a few moves.");
         }
     }
 
@@ -1092,6 +1106,11 @@ impl App {
             return;
         }
         let over = self.button_at(x, y);
+        if let (Some(Act::Open(g)), true) = (over, over != self.hover) {
+            // The picture stays when the mouse goes on.
+            self.front = g;
+            self.all();
+        }
         if over != self.hover {
             for a in [self.hover, over].into_iter().flatten() {
                 self.touch_act(a);
@@ -1308,6 +1327,10 @@ impl App {
         for a in [self.focus, to].into_iter().flatten() {
             self.touch_act(a);
         }
+        if let Some(Act::Open(g)) = to {
+            self.front = g;
+            self.all();
+        }
         self.focus = to;
     }
 
@@ -1315,69 +1338,89 @@ impl App {
 
     fn bar_changed(&mut self) {
         self.touch(Rect::new(0.0, 0.0, self.w, BAR * self.s));
+        // The count at the foot of the table.
+        self.touch(Rect::new(0.0, self.h - FOOT * self.s, 260.0 * self.s, FOOT * self.s));
+    }
+
+    /// Minimise, maximise and close, from the left.
+    fn caption(&self, i: usize) -> Rect {
+        let w = CAPTION * self.s;
+        Rect::new(self.w - w * (3 - i) as f32, 0.0, w, BAR * self.s)
+    }
+    pub fn part_at(&self, x: f32, y: f32) -> Part {
+        if y >= BAR * self.s {
+            return Part::Inside;
+        }
+        for (i, p) in [Part::Min, Part::Max, Part::Close].into_iter().enumerate() {
+            if self.caption(i).has(x, y) {
+                return p;
+            }
+        }
+        if self.button_at(x, y).is_some() { Part::Inside } else { Part::Grip }
+    }
+    /// Which of the window's own three buttons the mouse is on.
+    pub fn over_part(&mut self, part: Option<Part>) {
+        let part = part.filter(|p| matches!(p, Part::Min | Part::Max | Part::Close));
+        if part != self.part {
+            self.part = part;
+            self.touch(self.caption(0).union(&self.caption(2)));
+        }
     }
 
     fn sheet(&self) -> Rect {
-        let (w, h) = (400.0 * self.s, 264.0 * self.s);
-        Rect::new(((self.w - w) / 2.0).floor(), ((self.h - h) / 2.0).floor(), w, h)
+        let (w, h) = (372.0 * self.s, 338.0 * self.s);
+        Rect::new(((self.w - w) / 2.0).floor(), ((self.h + BAR * self.s - h) / 2.0).floor(), w, h)
     }
     fn won(&self) -> bool {
         self.done && !matches!(&self.game, Game::Mines(f) if f.hit.is_some())
     }
 
+    fn name_width(&self) -> f32 {
+        let name = GAMES[game_of(self.mode)].0;
+        (width(HEADING.0, HEADING.1 * self.s, name) + S6 * self.s).ceil()
+    }
+
     fn buttons(&self) -> Vec<Button> {
         let s = self.s;
-        let wide = |label: &str| (width(LABEL.0, LABEL.1 * s, label) + 2.0 * S4 * s).ceil();
         let mut out = Vec::new();
-        let mut add = |x: f32, y: f32, w: f32, label, act, look| {
-            out.push(Button {
-                rect: Rect::new(x, y, w, CONTROL * s),
-                label,
-                act,
-                look,
-            });
-            x + w
-        };
+        let mut add = |rect, label, act, look| out.push(Button { rect, label, act, look });
         if self.home {
             for g in 0..5 {
-                let r = self.panel(g);
-                out.push(Button {
-                    rect: r,
-                    label: "",
-                    act: Act::Open(g),
-                    look: Look::Quiet,
-                });
+                add(self.row(g), "", Act::Open(g), Look::Quiet);
             }
-            let d = CONTROL * s;
-            let y = self.h - d - S6 * s;
+            let d = SWATCH * s;
             for i in 0..TABLES.len() {
-                out.push(Button {
-                    rect: Rect::new(self.w - S6 * s - (TABLES.len() - i) as f32 * d, y, d, d),
-                    label: "",
-                    act: Act::Color(i),
-                    look: if i == self.color { Look::Chosen } else { Look::Quiet },
-                });
+                let at = Rect::new(self.left() + i as f32 * (d + S2 * s), self.h - d - S8 * s, d, d);
+                add(at, "", Act::Color(i), if i == self.color { Look::Chosen } else { Look::Quiet });
             }
             return out;
         }
         if self.won() {
             let r = self.sheet();
-            let y = r.y + r.h - (CONTROL + S6) * s;
-            let half = (r.w - 2.0 * S8 * s - S2 * s) / 2.0;
-            let x = add(r.x + S8 * s, y, half, "New game", Act::New, Look::Strong);
-            add(x + S2 * s, y, half, "All games", Act::Home, Look::Quiet);
+            let (y, h) = (r.y + r.h - (CONTROL + S6) * s, CONTROL * s);
+            let half = (r.w - (2.0 * S6 + S2) * s) / 2.0;
+            add(Rect::new(r.x + S6 * s, y, half, h), "New game", Act::New, Look::Strong);
+            add(
+                Rect::new(r.x + (S6 + S2) * s + half, y, half, h),
+                "All games",
+                Act::Home,
+                Look::Quiet,
+            );
             return out;
         }
-        let y = (BAR - CONTROL) / 2.0 * s;
-        let mut x = add(S4 * s, y, wide("‹ Games"), "‹ Games", Act::Home, Look::Quiet) + S4 * s;
+        let wide = |label: &str| (width(LABEL.0, LABEL.1 * s, label) + 2.0 * S3 * s).ceil();
+        let h = BAR * s;
+        add(Rect::new(0.0, 0.0, HOME * s, h), "", Act::Home, Look::Quiet);
+        let mut x = HOME * s + self.name_width();
         let (_, first, names) = GAMES[game_of(self.mode)];
         if names.len() > 1 {
             for (i, n) in names.iter().enumerate() {
                 let look = if first + i == self.mode { Look::Chosen } else { Look::Quiet };
-                x = add(x, y, wide(n), n, Act::Mode(first + i), look) + S1 * s;
+                add(Rect::new(x, 0.0, wide(n), h), n, Act::Mode(first + i), look);
+                x += wide(n);
             }
         }
-        let mut right: Vec<(&'static str, Act, Look)> = vec![("New game", Act::New, Look::Strong)];
+        let mut right: Vec<(&'static str, Act, Look)> = vec![("New game", Act::New, Look::Quiet)];
         if !matches!(self.game, Game::Mines(_)) {
             right.push(("Hint", Act::Hint, Look::Quiet));
             if matches!(self.game, Game::Tiles(_)) {
@@ -1385,40 +1428,35 @@ impl App {
             }
             right.push(("Undo", Act::Undo, if self.can_undo() { Look::Quiet } else { Look::Off }));
         }
-        let mut x = self.w - S4 * s;
+        let mut x = self.caption(0).x - S2 * s;
         for (label, act, look) in right {
-            let w = wide(label);
-            add(x - w, y, w, label, act, look);
-            x -= w + S2 * s;
+            x -= wide(label);
+            add(Rect::new(x, 0.0, wide(label), h), label, act, look);
         }
         out
     }
 
-    /// One of the five games on the first screen.
-    fn panel(&self, g: usize) -> Rect {
-        let s = self.s;
-        let gap = S4 * s;
-        let room = self.w - 2.0 * S8 * s;
-        let w = ((room - gap * 4.0) / 5.0).min(248.0 * s).floor();
-        let x = (self.w - w * 5.0 - gap * 4.0) / 2.0;
-        Rect::new((x + (w + gap) * g as f32).floor(), self.home_top(), w, (w * 1.36).floor())
+    // The start menu: a list on the left, the picture of one game beside it.
+    fn left(&self) -> f32 {
+        (self.w * 0.07).clamp(48.0 * self.s, 120.0 * self.s).floor()
     }
-    fn home_top(&self) -> f32 {
-        // The name and the games together, a little above the middle.
+    fn row(&self, g: usize) -> Rect {
         let s = self.s;
-        let w = ((self.w - 2.0 * S8 * s - 4.0 * S4 * s) / 5.0).min(248.0 * s);
-        let free = self.h - (128.0 + CONTROL + S6) * s - w * 1.36;
-        (128.0 * s + (free * 0.46).max(S4 * s)).floor()
+        let w = (self.w * 0.33).clamp(272.0 * s, 400.0 * s).floor();
+        let high = (TITLE_ROOM + ROW * 5.0) * s;
+        let free = self.h - BAR * s - (SWATCH + S8 * 2.0) * s - high;
+        let top = BAR * s + (free * 0.5).max(0.0) + TITLE_ROOM * s;
+        Rect::new(self.left(), (top + g as f32 * ROW * s).floor(), w, ROW * s)
     }
 
     // ------------------------------------------------------------- Drawing
 
     pub fn draw(&self, c: &mut Canvas) {
-        let (inner, outer) = TABLES[self.color];
-        c.table(inner, outer, (0.5, 0.36));
+        c.cloth(TABLES[self.color].0);
         if self.home {
             self.draw_home(c);
         } else {
+            self.draw_foot(c);
             match &self.game {
                 Game::Cards(t) => self.draw_cards(c, t),
                 Game::Mines(f) => self.draw_mines(c, f),
@@ -1432,7 +1470,6 @@ impl App {
             for r in &self.hint {
                 art::glow(c, *r, self.s);
             }
-            self.draw_bar(c);
         }
         if let (Some(start), true) = (self.party, self.won()) {
             let t = self.now.saturating_sub(start) as f32 / 1000.0;
@@ -1441,8 +1478,8 @@ impl App {
                 if c.hides(Rect::new(x - 38.0 * k, y - 38.0 * k, 76.0 * k, 76.0 * k)) {
                     continue;
                 }
-                let color = [ACCENT, TEXT, art::MOON][i % 3];
-                feather_small(c, Place::at(x, y, k).turn(a), color);
+                let color = [MARK, PAPER, art::RED][i % 3];
+                art::feather(c, Place::at(x, y, k).turn(a), color, mix(color, 0xFF00_0000, 0.35));
             }
         }
         if self.won() {
@@ -1451,12 +1488,16 @@ impl App {
         if let Some((text, _)) = self.toast {
             let s = self.s;
             let w = width(BODY.0, BODY.1 * s, text) + 2.0 * S6 * s;
-            let r = Rect::new((self.w - w) / 2.0, self.h - (44.0 + S6) * s, w, 44.0 * s);
-            c.round(r, r.h / 2.0, TOAST);
-            self.line(c, BODY, r, 0.5, text, TEXT);
+            let r = Rect::new(((self.w - w) / 2.0).floor(), self.h - (CONTROL + S6) * s, w, CONTROL * s);
+            c.shadow(r, R_PAPER * s, 14.0 * s, 4.0 * s, 0.4);
+            c.round(r, R_PAPER * s, PAPER);
+            self.line(c, BODY, r, 0.5, text, ON_PAPER);
         }
+        self.draw_bar(c);
         if let Some(r) = self.focus.and_then(|a| self.act_rect(a)) {
-            art::glow(c, r, self.s * 0.8);
+            let k = self.s;
+            let r = if r.y < 1.0 { r.grow(-3.0 * k) } else { r.grow(3.0 * k) };
+            c.frame(r, 6.0 * k, 2.5 * k, MARK);
         }
     }
 
@@ -1476,60 +1517,108 @@ impl App {
         );
     }
 
-    fn draw_button(&self, c: &mut Canvas, b: &Button, on_sheet: bool) {
+    fn draw_button(&self, c: &mut Canvas, b: &Button) {
         if c.hides(b.rect) {
             return;
         }
+        let s = self.s;
         let (over, down) = (self.hover == Some(b.act), self.pressed == Some(b.act));
-        let rad = R_CONTROL * self.s;
-        let (fill, text) = match b.look {
-            Look::Strong => (if over { ACCENT_HOVER } else { ACCENT }, ON_ACCENT),
-            Look::Off => (0, alpha(TEXT, 0x60)),
-            _ if on_sheet => (if over { SHEET_FILL_HOVER } else { SHEET_FILL }, ON_SHEET),
-            Look::Chosen => (FILL_CHOSEN, TEXT),
-            Look::Quiet if down => (FILL_PRESS, TEXT),
-            Look::Quiet if over => (FILL_HOVER, TEXT),
-            Look::Quiet => (0, TEXT),
-        };
-        c.round(b.rect, rad, fill);
-        if b.look == Look::Chosen {
-            c.frame(b.rect, rad, 1.0 * self.s, LINE);
+        if self.won() {
+            let (fill, text) = match (b.look, over) {
+                (Look::Strong, true) => (INK_HOVER, PAPER),
+                (Look::Strong, false) => (ON_PAPER, PAPER),
+                (_, true) => (PAPER_HOVER, ON_PAPER),
+                _ => (0, ON_PAPER),
+            };
+            c.round(b.rect, R_PAPER * s, fill);
+            if b.look != Look::Strong {
+                c.frame(b.rect, R_PAPER * s, s, PAPER_LINE);
+            }
+            return self.line(c, LABEL, b.rect, 0.5, b.label, text);
         }
+        if over || down {
+            c.round(b.rect, 0.0, if down { PRESS } else { HOVER });
+        }
+        if b.act == Act::Home {
+            let (x, y) = b.rect.mid();
+            return art::feather(c, Place::at(x, y, 0.33 * s).turn(0.3), TEXT, TEXT2);
+        }
+        let text = match b.look {
+            Look::Off => OFF,
+            Look::Chosen => TEXT,
+            _ => TEXT2,
+        };
         self.line(c, LABEL, b.rect, 0.5, b.label, text);
+        if b.look == Look::Chosen {
+            let r = b.rect;
+            c.round(Rect::new(r.x + S3 * s, r.y + r.h - 3.0 * s, r.w - 2.0 * S3 * s, 3.0 * s), 0.0, MARK);
+        }
     }
 
+    /// Title bar and tools in one.
     fn draw_bar(&self, c: &mut Canvas) {
         let s = self.s;
         let bar = Rect::new(0.0, 0.0, self.w, BAR * s);
         if c.hides(bar) {
             return;
         }
-        c.round(bar, 0.0, BAR_FILL);
-        if self.won() {
+        if !self.home {
+            c.round(bar, 0.0, TABLES[self.color].1);
+            if !self.won() {
+                let name = Rect::new(HOME * s, 0.0, self.w, BAR * s);
+                self.line(c, HEADING, name, 0.0, GAMES[game_of(self.mode)].0, TEXT);
+                for b in self.buttons() {
+                    self.draw_button(c, &b);
+                }
+            }
+        }
+        let k = 5.0 * s;
+        let thin = s.max(1.0);
+        for (i, part) in [Part::Min, Part::Max, Part::Close].into_iter().enumerate() {
+            let r = self.caption(i);
+            if self.part == Some(part) {
+                c.round(r, 0.0, if part == Part::Close { CLOSE } else { HOVER });
+            }
+            let (x, y) = (r.mid().0.floor(), r.mid().1.floor());
+            match part {
+                Part::Min => c.round(Rect::new(x - k, y, k * 2.0, thin), 0.0, TEXT),
+                Part::Max if self.maximised => {
+                    let d = 2.0 * s;
+                    c.frame(Rect::new(x - k, y - k + d, k * 2.0 - d, k * 2.0 - d), 1.5 * s, thin, TEXT);
+                    let old = c.clip(Rect::new(x - k + d, y - k, k * 2.0, d));
+                    c.frame(Rect::new(x - k + d, y - k, k * 2.0 - d, k * 2.0 - d), 1.5 * s, thin, TEXT);
+                    c.unclip(old);
+                    let old = c.clip(Rect::new(x + k - d, y - k, d, k * 2.0 - d));
+                    c.frame(Rect::new(x - k + d, y - k, k * 2.0 - d, k * 2.0 - d), 1.5 * s, thin, TEXT);
+                    c.unclip(old);
+                }
+                Part::Max => c.frame(Rect::new(x - k, y - k, k * 2.0, k * 2.0), 1.5 * s, thin, TEXT),
+                _ => {
+                    for d in [-1.0, 1.0] {
+                        let line = Path::stroke(&[(x - k * d, y - k), (x + k * d, y + k)], thin * 1.1);
+                        c.fill(&line, Place::at(0.0, 0.0, 1.0), TEXT);
+                    }
+                }
+            }
+        }
+    }
+
+    /// What is left to do, at the foot of the table.
+    fn draw_foot(&self, c: &mut Canvas) {
+        let s = self.s;
+        let r = Rect::new(S4 * s, self.h - FOOT * s, 240.0 * s, FOOT * s);
+        if c.hides(r) {
             return;
         }
-        let all = self.buttons();
-        for b in &all {
-            self.draw_button(c, b, false);
-        }
-        // What is left to do, in the space between.
         let text = match &self.game {
+            Game::Cards(t) if t.moves == 0 => return,
             Game::Cards(t) => count(t.moves, " move", " moves"),
             Game::Mines(f) if f.left() < 0 => String::from("Too many flags"),
-            Game::Mines(f) => count(f.left() as u32, " moon left", " moons left"),
+            Game::Mines(f) => count(f.left() as u32, " mine left", " mines left"),
             Game::Tiles(w) => count(w.left() as u32, " tile left", " tiles left"),
             Game::None => return,
         };
-        let from = all
-            .iter()
-            .filter(|b| b.rect.x < self.w / 2.0 && !is_right(b.act))
-            .map(|b| b.rect.x + b.rect.w)
-            .fold(0.0, f32::max);
-        let to = all.iter().filter(|b| is_right(b.act)).map(|b| b.rect.x).fold(self.w, f32::min);
-        let w = width(LABEL.0, LABEL.1 * s, &text);
-        if to - from > w + 2.0 * S4 * s {
-            self.line(c, LABEL, Rect::new(from, 0.0, to - from, BAR * s), 0.5, &text, TEXT2);
-        }
+        self.line(c, LABEL, r, 0.0, &text, TEXT2);
     }
 
     fn draw_cards(&self, c: &mut Canvas, t: &Table) {
@@ -1574,7 +1663,7 @@ impl App {
                 art::card(c, s.rect, s.card, 0.0);
             }
             if self.picked.is_some_and(|(p, at)| p == s.pile && s.at >= at) {
-                c.round(s.rect, 7.0 * s.rect.w / 100.0, alpha(ACCENT, 0x50));
+                c.round(s.rect, 7.0 * s.rect.w / 100.0, alpha(MARK, 0x50));
             }
         }
         for f in &self.flights {
@@ -1605,124 +1694,105 @@ impl App {
     fn draw_sheet(&self, c: &mut Canvas) {
         let s = self.s;
         let r = self.sheet();
-        c.round(Rect::new(0.0, 0.0, self.w, self.h), 0.0, SCRIM);
-        c.shadow(r, R_PANEL * s, 34.0 * s, 10.0 * s, 0.4);
-        c.round(r, R_PANEL * s, SHEET);
-        let row = |y: f32, h: f32| Rect::new(r.x, r.y + y * s, r.w, h * s);
-        self.line(c, TITLE, row(S8, 40.0), 0.5, "You won", ON_SHEET);
-        let stat = self.stats[self.mode];
-        let secs = (self.active / 1000).max(1);
-        let mut text = clock(secs);
-        match &self.game {
-            Game::Cards(t) => text += &(String::from(" · ") + &count(t.moves, " move", " moves")),
-            Game::Tiles(w) => text += &(String::from(" · ") + &count(w.moves, " move", " moves")),
-            _ => {}
+        if c.hides(r.grow(40.0 * s)) {
+            return;
         }
-        self.line(c, BODY, row(88.0, 28.0), 0.5, &text, ON_SHEET);
-        let best = if stat.best == secs && stat.won > 1 {
-            String::from("Your fastest yet")
-        } else {
-            String::from("Best ") + &clock(stat.best)
+        c.shadow(r, R_PAPER * s, 36.0 * s, 12.0 * s, 0.5);
+        c.round(r, R_PAPER * s, PAPER);
+        let secs = (self.active / 1000).max(1);
+        let stat = self.stats[self.mode];
+        let inner = Rect::new(r.x + S6 * s, r.y, r.w - 2.0 * S6 * s, r.h);
+        let head = Rect::new(inner.x, r.y + S6 * s, inner.w, 44.0 * s);
+        let text = String::from("Won in ") + &clock(secs);
+        self.line(c, TITLE, head, 0.0, &text, ON_PAPER);
+        let moves = match &self.game {
+            Game::Cards(t) => t.moves,
+            Game::Tiles(w) => w.moves,
+            _ => 0,
         };
-        let text = best + " · " + &stat.won.to_string() + " of " + &stat.played.to_string() + " won";
-        self.line(c, LABEL, row(120.0, 24.0), 0.5, &text, ON_SHEET2);
-        let text = if stat.streak > 1 {
-            stat.streak.to_string() + " in a row"
-        } else {
-            String::new()
-        };
-        self.line(c, LABEL, row(146.0, 24.0), 0.5, &text, ON_SHEET2);
+        let mut rows = Vec::new();
+        if moves > 0 {
+            rows.push(("Moves", moves.to_string()));
+        }
+        rows.push((
+            "Fastest",
+            if stat.best == secs {
+                String::from("This one")
+            } else {
+                clock(stat.best)
+            },
+        ));
+        rows.push(("Games won", stat.won.to_string() + " of " + &stat.played.to_string()));
+        rows.push(("In a row", stat.streak.to_string()));
+        for (i, (label, value)) in rows.iter().enumerate() {
+            let row = Rect::new(inner.x, r.y + (84.0 + i as f32 * 40.0) * s, inner.w, 40.0 * s);
+            if i > 0 {
+                c.round(Rect::new(row.x, row.y, row.w, s.max(1.0)), 0.0, PAPER_LINE);
+            }
+            self.line(c, BODY, row, 0.0, label, ON_PAPER2);
+            self.line(c, BODY, row, 1.0, value, ON_PAPER);
+        }
         for b in self.buttons() {
-            self.draw_button(c, &b, true);
+            self.draw_button(c, &b);
         }
     }
 
     fn draw_home(&self, c: &mut Canvas) {
         let s = self.s;
-        let top = self.home_top();
-        let name = "Plumedeck";
-        let k = 64.0 * s;
-        let w = k + S4 * s + width(DISPLAY.0, DISPLAY.1 * s, name);
-        let x = ((self.w - w) / 2.0).floor();
-        let y = top - 128.0 * s;
-        art::emblem(c, Place::at(x + k / 2.0, y + k / 2.0, k / 100.0));
-        self.line(c, DISPLAY, Rect::new(x + k + S4 * s, y, w, k), 0.0, name, TEXT);
-        self.line(
-            c,
-            BODY,
-            Rect::new(0.0, y + k + S3 * s, self.w, 24.0 * s),
-            0.5,
-            "Five quiet games. No ads, no account, no internet.",
-            TEXT2,
-        );
+        let first = self.row(0);
+        let head = Rect::new(first.x, first.y - TITLE_ROOM * s, self.w, 64.0 * s);
+        self.line(c, DISPLAY, head, 0.0, "Plumedeck", TEXT);
         for (g, (name, ..)) in GAMES.iter().enumerate() {
-            let r = self.panel(g);
-            if c.hides(r) {
+            let r = self.row(g);
+            if c.hides(r.grow(40.0 * s)) {
                 continue;
             }
-            let over = self.hover == Some(Act::Open(g));
-            c.round(r, R_PANEL * s, if over { PANEL_HOVER } else { PANEL });
-            c.frame(r, R_PANEL * s, 1.0 * s, if over { PANEL_LINE_HOVER } else { PANEL_LINE });
-            let text = 72.0 * s;
-            let art = Rect::new(r.x, r.y, r.w, r.h - text);
-            let old = c.clip(Rect::new(r.x, r.y, r.w, r.h - text + 4.0 * s));
-            preview(c, g, art);
-            c.unclip(old);
-            let row = Rect::new(r.x + S4 * s, r.y + r.h - text, r.w - 2.0 * S4 * s, 30.0 * s);
-            self.line(c, HEADING, row, 0.0, name, TEXT);
+            c.round(Rect::new(r.x, r.y, r.w, s.max(1.0)), 0.0, LINE);
+            let here = self.front == g;
+            let mut at = r;
+            if here {
+                let q = Place::at(r.x + 13.0 * s, r.mid().1, 0.42 * s).turn(1.25);
+                art::feather(c, q, MARK, mix(MARK, 0xFF00_0000, 0.35));
+                at.x += 38.0 * s;
+                at.w -= 38.0 * s;
+            }
+            self.line(c, NAME, at, 0.0, name, if here { TEXT } else { TEXT2 });
             let modes = GAMES[g].1..GAMES[g].1 + GAMES[g].2.len();
-            let won: u32 = modes.clone().map(|m| self.stats[m].won).sum();
+            let won: u32 = modes.map(|m| self.stats[m].won).sum();
             let text = if self.saves[self.last[g]].is_some() {
                 String::from("Continue")
             } else if won > 0 {
                 won.to_string() + " won"
             } else {
-                String::from("New game")
+                continue;
             };
-            let row = Rect::new(row.x, row.y + 28.0 * s, row.w, 22.0 * s);
-            self.line(c, LABEL, row, 0.0, &text, if text == "Continue" { ACCENT } else { TEXT2 });
+            self.line(c, LABEL, at, 1.0, &text, TEXT2);
         }
-        let foot = Rect::new(S8 * s, self.h - (CONTROL + S6) * s, self.w, CONTROL * s);
-        self.line(
-            c,
-            SMALL,
-            foot,
-            0.0,
-            concat!("Version ", env!("CARGO_PKG_VERSION"), " · open source"),
-            TEXT2,
-        );
         for b in self.buttons() {
             if let Act::Color(i) = b.act {
-                let (x, y) = b.rect.mid();
-                let d = 11.0 * s;
-                let dot = Rect::new(x - d, y - d, d * 2.0, d * 2.0);
-                c.round(dot, d, mix(TABLES[i].0, 0xFFFF_FFFF, 0.12));
-                let ring = if b.look == Look::Chosen { ACCENT } else { PANEL_LINE_HOVER };
-                let far = if b.look == Look::Chosen { 3.0 } else { 0.0 };
-                c.frame(
-                    dot.grow(far * s),
-                    d + far * s,
-                    if b.look == Look::Chosen { 2.0 } else { 1.0 } * s,
-                    ring,
-                );
-                if i == 0 {
-                    let row = Rect::new(b.rect.x - 100.0 * s, b.rect.y, 92.0 * s, b.rect.h);
-                    self.line(c, SMALL, row, 1.0, "Table", TEXT2);
-                }
+                let r = b.rect;
+                c.round(r, R_PAPER * s, mix(TABLES[i].0, 0xFFFF_FFFF, 0.16));
+                let chosen = b.look == Look::Chosen;
+                let color = if chosen || self.hover == Some(b.act) { TEXT } else { LINE };
+                c.frame(r, R_PAPER * s, if chosen { 2.5 } else { 1.0 } * s, color);
             }
         }
+        let x = first.x + first.w + S8 * s;
+        let area = Rect::new(x, BAR * s, self.w - x - S6 * s, self.h - (BAR + S6) * s);
+        still_life(c, self.front, area);
+        let foot = Rect::new(0.0, self.h - (SWATCH + S8) * s, self.w - S6 * s, SWATCH * s);
+        self.line(c, LABEL, foot, 1.0, concat!("Version ", env!("CARGO_PKG_VERSION")), TEXT2);
     }
 }
 
+/// Room under the cards for the count.
+const FOOT: f32 = 36.0;
+/// The feather that leads back to all games.
+const HOME: f32 = 52.0;
+/// The start menu's title with the space under it, and its cloth samples.
+const TITLE_ROOM: f32 = 96.0;
+const SWATCH: f32 = 28.0;
 const FEATHERS: usize = 18;
-
-fn feather_small(c: &mut Canvas, p: Place, color: Color) {
-    art::feather(c, p, color, mix(color, 0xFF00_0000, 0.35));
-}
-
-fn is_right(a: Act) -> bool {
-    matches!(a, Act::New | Act::Hint | Act::Shuffle | Act::Undo)
-}
 
 fn count(n: u32, one: &str, many: &str) -> String {
     n.to_string() + if n == 1 { one } else { many }
@@ -1749,72 +1819,94 @@ impl Flight {
     }
 }
 
-/// The picture of a game on the first screen.
-fn preview(c: &mut Canvas, g: usize, r: Rect) {
-    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0 + r.h * 0.04);
-    // Spider's columns are taller than the others' pictures.
-    let k = (r.w * 0.36).min(r.h * 0.42) * if g == 1 { 0.86 } else { 1.0 };
+/// The large picture beside the start menu.
+fn still_life(c: &mut Canvas, g: usize, r: Rect) {
+    if c.hides(r) {
+        return;
+    }
+    let (x, y) = r.mid();
+    let size = r.w.min(r.h * 0.95) * 0.97;
     let card = |suit: u8, rank: u8| (suit * 13 + rank) | UP;
-    let mut put = |dx: f32, dy: f32, size: f32, what: Card| {
-        let w = k * size;
-        art::card(
-            c,
-            Rect::new(
-                (x + dx * k - w / 2.0).round(),
-                (y + dy * k - w * 0.71).round(),
-                w,
-                (w * TALL / 100.0).round(),
-            ),
-            what,
-            0.0,
-        );
+    // A card turned by `a`, with a shadow that leans the same way.
+    let lay = |c: &mut Canvas, cx: f32, cy: f32, a: f32, w: f32, what: Card| {
+        let u = w / 100.0;
+        let p = Place::at(x + cx * size, y + cy * size, u).turn(a).shift(-50.0, -TALL / 2.0);
+        for (d, k) in [(5.0, 0x14), (3.0, 0x1C), (1.2, 0x2A)] {
+            let q = Place::at(0.0, d * u, 1.0).then(p);
+            c.fill(
+                &Path::new().round(Rect::new(-d, -d, 100.0 + 2.0 * d, TALL + 2.0 * d), 6.0 + d),
+                q,
+                alpha(0, k),
+            );
+        }
+        art::card_on(c, p, what);
     };
     match g {
         0 => {
-            put(-0.62, 0.1, 1.0, card(0, 12));
-            put(0.0, -0.08, 1.0, card(1, 11));
-            put(0.62, 0.1, 1.0, card(2, 0));
+            // A hand, held from below.
+            let hand = [card(3, 9), card(2, 10), card(1, 11), card(0, 12), card(1, 0)];
+            for (i, what) in hand.into_iter().enumerate() {
+                let a = (i as f32 - 2.0) * 0.23;
+                let far = 0.6;
+                lay(c, a.sin() * far, 0.56 - a.cos() * far, a, size * 0.37, what);
+            }
         }
         1 => {
-            for i in 0..4 {
-                put(-0.55, -0.42 + i as f32 * 0.32, 0.92, if i < 2 { 0 } else { card(0, 9 - i) });
-                put(0.55, -0.42 + i as f32 * 0.32, 0.92, card(0, 12 - i));
+            for (col, n, a) in [(-0.27, 6, -0.05), (0.25, 5, 0.04)] {
+                for i in 0..n {
+                    let what = match (n, i) {
+                        (6, 0 | 1) => 0,
+                        (6, i) => card(1, 12 - i),
+                        (_, i) => card(0, 12 - i),
+                    };
+                    let k = (i as f32 - n as f32 / 2.0) * 0.125;
+                    lay(c, col - a * k, k + 0.02, a, size * 0.4, what);
+                }
             }
         }
         2 => {
-            for (i, s) in [0, 1, 2, 3].into_iter().enumerate() {
-                put(-0.75 + i as f32 * 0.5, -0.1 + (i % 2) as f32 * 0.2, 0.86, card(s, 0));
+            for (i, (cx, cy, a)) in [(-0.23, -0.2, -0.22), (0.2, -0.24, 0.16), (-0.18, 0.2, 0.12), (0.24, 0.17, -0.14)]
+                .into_iter()
+                .enumerate()
+            {
+                lay(c, cx, cy, a, size * 0.38, card([0, 1, 3, 2][i], 0));
             }
         }
         3 => {
-            let q = (r.w * 0.21).min(r.h * 0.25).floor();
-            let grid = [
-                Square::Open(1),
-                Square::Flag,
-                Square::Shut,
-                Square::Open(2),
-                Square::Open(3),
-                Square::Shut,
-                Square::Mine { hit: false },
-                Square::Open(1),
-                Square::Open(0),
-            ];
-            for (i, s) in grid.into_iter().enumerate() {
-                let at = Rect::new(
-                    (x + ((i % 3) as f32 - 1.5) * q).round(),
-                    (y + ((i / 3) as f32 - 1.5) * q).round(),
-                    q,
-                    q,
-                );
-                art::square(c, at, s);
+            const FIELD: [&str; 6] = ["##F1..", "#321..", "F2....", "#2.111", "#212M#", "##F###"];
+            let q = (size * 0.135).floor();
+            let (left, top) = ((x - q * 3.0).round(), (y - q * 3.0).round());
+            for (row, line) in FIELD.iter().enumerate() {
+                for (col, ch) in line.bytes().enumerate() {
+                    let what = match ch {
+                        b'#' => Square::Shut,
+                        b'F' => Square::Flag,
+                        b'M' => Square::Mine { hit: false },
+                        b'.' => Square::Open(0),
+                        n => Square::Open((n - b'0') as usize),
+                    };
+                    art::square(c, Rect::new(left + col as f32 * q, top + row as f32 * q, q, q), what);
+                }
             }
         }
         _ => {
-            let w = (r.w * 0.24).min(r.h * 0.27).floor();
+            let w = (size * 0.185).floor();
             let h = (w * 1.28).floor();
-            for (i, t) in [32u8, 9, 34, 26, 18, 31].into_iter().enumerate() {
-                let (col, row) = (2 - i % 3, i / 3);
-                let at = Rect::new((x + (col as f32 - 1.5) * w).round(), (y + (row as f32 - 1.0) * h).round(), w, h);
+            let d = (w * art::THICK).round();
+            let low = [27u8, 12, 20, 34, 5, 31, 0, 23, 15, 39, 28, 9];
+            for (i, t) in low.into_iter().enumerate() {
+                let (col, row) = (3 - i % 4, i / 4);
+                let at = Rect::new((x + (col as f32 - 2.0) * w).round(), (y + (row as f32 - 1.5) * h).round(), w, h);
+                art::tile(c, at, t, true, false);
+            }
+            for (i, t) in [18u8, 9, 32, 33].into_iter().enumerate() {
+                let (col, row) = (1 - i % 2, i / 2);
+                let at = Rect::new(
+                    (x + (col as f32 - 1.0) * w).round() + d,
+                    (y + (row as f32 - 1.0) * h).round() - d,
+                    w,
+                    h,
+                );
                 art::tile(c, at, t, true, false);
             }
         }
@@ -2033,10 +2125,23 @@ mod tests {
                 a.enter(m);
                 let b = a.buttons();
                 for (i, p) in b.iter().enumerate() {
-                    assert!(p.rect.x >= 0.0 && p.rect.x + p.rect.w <= a.w);
+                    assert!(p.rect.x >= 0.0 && p.rect.x + p.rect.w <= a.caption(0).x, "mode {m}");
                     assert!(b[i + 1..].iter().all(|q| p.rect.overlap(&q.rect) == 0.0), "mode {m}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_bar_holds_the_window() {
+        let mut a = app(1000, 700);
+        assert_eq!(a.part_at(300.0, 20.0), Part::Grip);
+        a.enter(0);
+        assert_eq!(a.part_at(20.0, 20.0), Part::Inside, "the way back to all games");
+        assert_eq!(a.part_at(500.0, 20.0), Part::Grip);
+        assert_eq!(a.part_at(500.0, 200.0), Part::Inside);
+        for (x, p) in [(870.0, Part::Min), (930.0, Part::Max), (999.0, Part::Close)] {
+            assert_eq!(a.part_at(x, 0.0), p);
         }
     }
 

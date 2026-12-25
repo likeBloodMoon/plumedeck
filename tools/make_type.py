@@ -1,6 +1,6 @@
 """Writes assets/type.bin: the outlines of the few letters the games use.
 
-    npm i @fontsource/fraunces @fontsource/figtree @fontsource/noto-serif-tc
+    npm i @fontsource/besley @fontsource/archivo @fontsource/noto-serif-tc
     pip install fonttools brotli
     python tools/make_type.py path/to/node_modules/@fontsource
 
@@ -66,8 +66,8 @@ def add(face, path, chars):
         count += 1
 
 
-add(0, f"{root}/fraunces/files/fraunces-latin-600-normal.woff2", LATIN + " ")
-add(1, f"{root}/figtree/files/figtree-latin-500-normal.woff2", LATIN + " ")
+add(0, f"{root}/besley/files/besley-latin-700-normal.woff2", LATIN + " ")
+add(1, f"{root}/archivo/files/archivo-latin-500-normal.woff2", LATIN + " ")
 left = set(TILES)
 for f in sorted(glob.glob(f"{root}/noto-serif-tc/files/*700-normal*.woff2")):
     here = {c for c in left if ord(c) in TTFont(f).getBestCmap()}

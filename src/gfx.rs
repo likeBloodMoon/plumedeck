@@ -283,6 +283,17 @@ impl Canvas {
         c[0] >= c[2] || c[1] >= c[3] || r.x >= c[2] as f32 || r.y >= c[3] as f32 || r.x + r.w <= c[0] as f32 || r.y + r.h <= c[1] as f32
     }
 
+    /// Whether any of `r`, placed by `p`, would show.
+    pub fn sees(&self, p: Place, r: Rect) -> bool {
+        let all = [(r.x, r.y), (r.x + r.w, r.y), (r.x, r.y + r.h), (r.x + r.w, r.y + r.h)].map(|(x, y)| p.map(x, y));
+        let (mut lo, mut hi) = (all[0], all[0]);
+        for q in all {
+            lo = (lo.0.min(q.0), lo.1.min(q.1));
+            hi = (hi.0.max(q.0), hi.1.max(q.1));
+        }
+        !self.hides(Rect::new(lo.0, lo.1, hi.0 - lo.0, hi.1 - lo.1))
+    }
+
     pub fn fill(&mut self, path: &Path, p: Place, color: Color) {
         let last = path.ends.last().copied().unwrap_or(0);
         if path.pts.is_empty() {
@@ -395,28 +406,23 @@ impl Canvas {
         }
     }
 
-    /// The table: `inner` where the lamp shines, `outer` in the corners. A
-    /// little noise keeps the slow change of colour from showing as bands.
-    pub fn table(&mut self, inner: Color, outer: Color, light: (f32, f32)) {
+    /// Cloth: one colour, woven. Every thread is a little lighter or darker
+    /// than the next, and always the same one is.
+    pub fn cloth(&mut self, color: Color) {
         let c = self.clip;
-        let (lx, ly) = (self.w as f32 * light.0, self.h as f32 * light.1);
-        let (kx, ky) = (1.0 / (self.w as f32 * 0.85), 1.0 / (self.h as f32 * 1.05));
-        let ch = |v: u32, s: u32| ((v >> s) & 255) as f32;
-        let from = [ch(inner, 16), ch(inner, 8), ch(inner, 0)];
-        let by = [0, 1, 2].map(|i| ch(outer, 16 - 8 * i as u32) - from[i]);
-        const NOISE: [f32; 16] = [0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.];
+        let threads: [u32; 16] = std::array::from_fn(|i| {
+            let by = i as i32 / 2 - 4;
+            let ch = |s: u32| ((((color >> s) & 255) as i32 + by).clamp(0, 255) as u32) << s;
+            ch(16) | ch(8) | ch(0)
+        });
         for y in c[1]..c[3] {
-            let dy = (y as f32 - ly) * ky;
-            let noise = &NOISE[(y as usize & 3) * 4..][..4];
             let at = self.at(c[0], y);
+            let down = (y as u32).wrapping_mul(0x9E37_79B1);
             for x in c[0]..c[2] {
-                let dx = (x as f32 - lx) * kx;
-                let d = dx * dx + dy * dy;
-                let t = d / (d + 0.55) * 1.45;
-                let t = if t > 1.0 { 1.0 } else { t };
-                let n = noise[x as usize & 3] / 16.0;
-                let v = [0, 1, 2].map(|i| (from[i] + by[i] * t + n) as u32);
-                self.px[at + (x - c[0]) as usize] = (v[0] << 16) | (v[1] << 8) | v[2];
+                let h = ((x as u32).wrapping_mul(0x85EB_CA6B) ^ down).wrapping_mul(0xC2B2_AE35);
+                // Over and under, like a real weave.
+                let over = ((x ^ y) & 1) as usize * 4;
+                self.px[at + (x - c[0]) as usize] = threads[(h >> 29) as usize + over];
             }
         }
     }
@@ -510,9 +516,9 @@ fn edge(acc: &mut [f32], stride: usize, h: usize, a: (f32, f32), b: (f32, f32)) 
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Face {
-    /// Fraunces: the title, the cards' numbers.
+    /// Besley, a Clarendon: names, and the numbers on the cards.
     Serif,
-    /// Figtree: buttons and sentences.
+    /// Archivo: buttons and sentences.
     Sans,
     /// The characters on the Mahjong tiles.
     Tile,

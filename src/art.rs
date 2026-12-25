@@ -4,18 +4,19 @@
 use crate::cards::{Card, rank, red, suit, up};
 use crate::gfx::*;
 
-pub const CREAM: Color = 0xFFFB_F6EA;
-pub const INK: Color = 0xFF25_2A35;
-pub const RED: Color = 0xFFB8_3A2E;
-pub const GOLD: Color = 0xFFE5_B45F;
-pub const MOON: Color = 0xFFC2_4E3C;
-const NAVY: Color = 0xFF26_3450;
+/// Card stock: nearly white, a touch warm.
+pub const CREAM: Color = 0xFFFC_FBF7;
+pub const INK: Color = 0xFF1C_1F26;
+pub const RED: Color = 0xFFC8_2F2B;
+pub const GOLD: Color = 0xFFF0_B93A;
+pub const MOON: Color = 0xFFD2_4A35;
+const NAVY: Color = 0xFF1F_3A5F;
 
 /// A card is 100 units wide and this high.
 pub const TALL: f32 = 142.0;
 
-/// Tables: lit middle and dark corners.
-pub const TABLES: [(Color, Color); 3] = [(0xFF2C_6455, 0xFF10_2B27), (0xFF35_4A6E, 0xFF12_1A2C), (0xFF7A_4038, 0xFF2A_1414)];
+/// The cloths: green, blue and red, and the darker edge the bar is made of.
+pub const TABLES: [(Color, Color); 3] = [(0xFF1F_6B4A, 0xFF15_4C35), (0xFF2A_4F80, 0xFF1C_375B), (0xFF8A_3331, 0xFF61_2322)];
 
 /// One of the four suits, one unit high, around the middle.
 pub fn pip(s: u8) -> Path {
@@ -58,31 +59,33 @@ pub fn pip(s: u8) -> Path {
     }
 }
 
-/// The feather: the sign of the games. About 70 units long, tip up.
+/// The feather: the sign of the games. About 76 units long, tip up.
 pub fn feather(c: &mut Canvas, p: Place, vane: Color, shaft: Color) {
+    let p = p.scale(0.86, 1.04);
     let left = Path::new()
-        .go(0.0, -34.0)
-        .cubic(-15.0, -24.0, -17.0, -2.0, -11.0, 10.0)
-        .line(-6.0, 7.0)
-        .line(-8.0, 15.0)
-        .line(-3.5, 12.0)
-        .line(-3.0, 21.0)
-        .line(0.0, 18.0);
+        .go(9.0, -38.0)
+        .cubic(-11.0, -35.0, -22.0, -21.0, -23.0, -5.0)
+        .line(-5.5, -11.0)
+        .line(-21.5, 4.0)
+        .cubic(-21.3, 6.0, -20.6, 8.0, -20.0, 9.0)
+        .line(-7.5, 1.0)
+        .line(-17.0, 17.0)
+        .cubic(-13.0, 20.5, -9.0, 21.5, -5.0, 21.0)
+        .cubic(-5.0, 0.0, -1.0, -20.0, 9.0, -38.0);
     let right = Path::new()
-        .go(0.0, -34.0)
-        .cubic(9.0, -24.0, 14.0, -10.0, 12.0, 0.0)
-        .line(6.5, -1.0)
-        .line(10.5, 7.0)
-        .line(5.0, 5.5)
-        .line(6.5, 15.0)
-        .line(0.0, 18.0);
+        .go(9.0, -38.0)
+        .cubic(20.0, -26.0, 21.0, -9.0, 14.0, 3.0)
+        .line(1.0, 0.0)
+        .line(9.5, 10.0)
+        .cubic(6.0, 16.0, 1.0, 20.0, -5.0, 21.0)
+        .cubic(-5.0, 0.0, -1.0, -20.0, 9.0, -38.0);
     c.fill(&left, p, vane);
-    c.fill(&right, p, mix(vane, shaft, 0.22));
+    c.fill(&right, p, mix(vane, shaft, 0.3));
     let line = Path::new()
-        .go(0.0, -28.0)
-        .cubic(1.4, -8.0, 1.4, 10.0, 3.4, 34.0)
-        .line(1.2, 34.4)
-        .cubic(-0.6, 12.0, -1.0, -8.0, 0.0, -28.0);
+        .go(5.0, -29.0)
+        .cubic(-3.6, -10.0, -6.0, 12.0, -8.0, 42.0)
+        .line(-11.4, 42.0)
+        .cubic(-9.4, 10.0, -5.7, -12.0, 5.0, -29.0);
     c.fill(&line, p, shaft);
 }
 
@@ -242,50 +245,50 @@ pub fn card(c: &mut Canvas, r: Rect, card: Card, lift: f32) {
     if c.hides(r.grow(u * (8.0 + 14.0 * lift))) {
         return;
     }
-    let rad = 7.0 * u;
-    c.shadow(r, rad, u * (5.0 + 12.0 * lift), u * (1.5 + 6.0 * lift), 0.34);
-    if c.hides(r) {
-        return;
+    c.shadow(r, 6.0 * u, u * (4.0 + 13.0 * lift), u * (1.5 + 6.0 * lift), 0.38);
+    if !c.hides(r) {
+        card_on(c, Place::at(r.x, r.y, 1.0).scale(u, r.h / TALL), card);
     }
-    let p = Place::at(r.x, r.y, u);
+}
+
+/// The card itself, 100 by [`TALL`] units, wherever `p` puts or turns it.
+pub fn card_on(c: &mut Canvas, p: Place, card: Card) {
+    let whole = Rect::new(0.0, 0.0, 100.0, TALL);
+    c.fill(&Path::new().round(whole, 6.0), p, 0xFFC9_C6BC);
+    c.fill(&Path::new().round(whole.grow(-0.7), 5.4), p, CREAM);
     if !up(card) {
-        return back(c, r, p, u);
+        return back(c, p);
     }
-    c.round(r, rad, 0xFFD9_CFBA);
-    c.round(Rect::new(r.x, r.y, r.w, r.h - u.min(1.5)), rad, CREAM);
     let (s, n) = (suit(card), rank(card));
     let ink = if red(card) { RED } else { INK };
     let shape = pip(s);
-    for q in [p, p.shift(100.0, TALL).scale(-1.0, -1.0)] {
-        let at = q.map(7.0, 9.0);
-        let to = q.map(60.0, 34.0);
-        let area = Rect::new(at.0.min(to.0), at.1.min(to.1), (at.0 - to.0).abs(), (at.1 - to.1).abs());
-        if c.hides(area) {
-            continue;
-        }
-        let mut x = 8.0;
+    if c.sees(p, Rect::new(6.0, 6.0, 60.0, 30.0)) {
+        let mut x = 7.0;
+        let size = if n == 9 { 30.0 } else { 33.0 };
         for ch in rank_text(n).chars() {
-            let w = width(Face::Serif, 30.0, ch.encode_utf8(&mut [0; 4]));
-            c.letter(Face::Serif, ch, 30.0, x + w / 2.0, 20.0, q, ink);
-            x += w - 1.0;
+            let w = width(Face::Serif, size, ch.encode_utf8(&mut [0; 4]));
+            c.letter(Face::Serif, ch, size, x + w / 2.0, 18.5, p, ink);
+            x += w - 2.0;
         }
-        c.fill(&shape, q.shift(x + 12.0, 20.5).scale(17.0, 17.0), ink);
+        c.fill(&shape, p.shift(x + 13.0, 18.5).scale(20.0, 20.0), ink);
     }
-    if c.hides(Rect::new(r.x + 15.0 * u, r.y + 34.0 * u, 70.0 * u, 75.0 * u)) {
+    if !c.sees(p, Rect::new(4.0, 38.0, 92.0, 102.0)) {
         return;
     }
+    // Cards from ten down stand on their middle, courts on the edge.
+    const MID: f32 = 89.0;
     let mut put = |x: f32, y: f32, size: f32| {
         let q = p.shift(x, y);
-        let q = if y > TALL / 2.0 + 0.1 { q.scale(1.0, -1.0) } else { q };
+        let q = if y > MID + 0.1 { q.scale(1.0, -1.0) } else { q };
         c.fill(&shape, q.scale(size, size), ink);
     };
-    let (l, mm, rr) = (30.0, 50.0, 70.0);
-    let (t, m, b) = (47.5, TALL / 2.0, TALL - 47.5);
-    let k = 17.5;
+    let (l, mm, rr) = (27.0, 50.0, 73.0);
+    let (t, m, b) = (54.0, MID, 124.0);
+    let k = 22.0;
     match n {
         0 => {
-            put(mm, m, 50.0);
-            feather(c, p.shift(mm, m + 3.0).turn(0.5).scale(0.42, 0.42), CREAM, mix(ink, CREAM, 0.3));
+            put(mm, m, 66.0);
+            feather(c, p.shift(mm, m + 3.0).turn(0.35).scale(0.46, 0.46), CREAM, mix(ink, CREAM, 0.45));
         }
         1 => [(mm, t), (mm, b)].iter().for_each(|q| put(q.0, q.1, k)),
         2 => [(mm, t), (mm, m), (mm, b)].iter().for_each(|q| put(q.0, q.1, k)),
@@ -303,62 +306,140 @@ pub fn card(c: &mut Canvas, r: Rect, card: Card, lift: f32) {
         8 | 9 => {
             let d = (b - t) / 3.0;
             for i in 0..4 {
-                put(l, t + d * i as f32, k * 0.93);
-                put(rr, t + d * i as f32, k * 0.93);
+                put(l, t + d * i as f32, k * 0.92);
+                put(rr, t + d * i as f32, k * 0.92);
             }
             if n == 8 {
-                put(mm, m, k * 0.93);
+                put(mm, m, k * 0.92);
             } else {
-                put(mm, t + d / 2.0, k * 0.93);
-                put(mm, b - d / 2.0, k * 0.93);
+                put(mm, t + d / 2.0, k * 0.92);
+                put(mm, b - d / 2.0, k * 0.92);
             }
         }
-        _ => {
-            let frame = Rect::new(r.x + 17.0 * u, r.y + 35.0 * u, 66.0 * u, 73.0 * u);
-            let (main, dark) = if red(card) {
-                (0xFFC4_5A3E, 0xFF8E_3427)
+        _ => court(c, p, s, n),
+    }
+}
+
+/// A night animal in its coat; the coat's colour tells the four suits apart.
+fn court(c: &mut Canvas, p: Place, s: u8, n: u8) {
+    let (coat, trim) = [
+        (0xFF1F_3A5F, 0xFFF0_B93A),
+        (0xFFB3_2A2B, 0xFFF6_D9A8),
+        (0xFF1F_5B45, 0xFFF0_B93A),
+        (0xFFD9_7A1E, 0xFF7C_2F1A),
+    ][s as usize];
+    let dark = mix(coat, 0xFF00_0000, 0.28);
+    let body = Path::new()
+        .go(5.0, 131.0)
+        .cubic(6.0, 114.0, 24.0, 107.0, 50.0, 106.0)
+        .cubic(76.0, 107.0, 94.0, 114.0, 95.0, 131.0)
+        .line(95.0, 132.0)
+        .quad(95.0, 137.0, 90.0, 137.0)
+        .line(10.0, 137.0)
+        .quad(5.0, 137.0, 5.0, 132.0);
+    c.fill(&body, p, coat);
+    // Lapels, and the row of buttons between them.
+    let q = p.shift(50.0, 0.0);
+    both(
+        c,
+        q,
+        dark,
+        Path::new().go(6.0, 108.0).line(26.0, 109.0).line(9.0, 137.0).line(3.0, 137.0),
+    );
+    both(
+        c,
+        q,
+        trim,
+        Path::new().go(26.0, 109.0).line(29.5, 109.6).line(12.0, 137.0).line(9.0, 137.0),
+    );
+    for y in [122.0, 132.0] {
+        c.fill(&Path::new().oval(0.0, y, 2.0, 2.0), q, trim);
+    }
+    // The ruff.
+    for i in 0..7 {
+        let x = (i as f32 - 3.0) * 7.0;
+        c.fill(
+            &Path::new().oval(x, 110.0 - x.abs() * 0.07, 5.2, 5.6),
+            q,
+            if i % 2 == 0 { 0xFFFF_FFFF } else { 0xFFE4_E2DA },
+        );
+    }
+    let warm = s % 2 == 1;
+    match n {
+        10 => {
+            let (main, ears) = if warm {
+                (0xFFE0_6A2C, 0xFF5B_2A1C)
             } else {
-                (0xFF46_5272, 0xFF2A_3148)
+                (0xFF7C_8798, 0xFF2B_323E)
             };
-            // A tint of its own for each suit tells the courts apart.
-            let tint = [0xFFE4_E6EA, 0xFFF6_DFD2, 0xFFE1_EAE0, 0xFFF7_E8C8][s as usize];
-            c.round(frame, 5.0 * u, tint);
-            let q = p.shift(50.0, 71.5);
-            match n {
-                10 => fox(c, q, main, dark),
-                11 => owl(c, q.scale(0.95, 0.95), main, dark),
-                _ => stag(c, q.shift(0.0, 1.0).scale(0.92, 0.92), main, dark),
-            }
+            fox(c, q.shift(0.0, 79.0).scale(1.18, 1.12), main, ears);
+        }
+        11 => {
+            let (main, wing) = if warm {
+                (0xFFA8_5A34, 0xFF6E_3420)
+            } else {
+                (0xFF56_617A, 0xFF30_3950)
+            };
+            owl(c, q.shift(0.0, 76.0).scale(1.12, 1.06), main, wing);
+        }
+        _ => {
+            let (main, horn) = if warm {
+                (0xFFB9_7241, 0xFF5E_3620)
+            } else {
+                (0xFF80_7A78, 0xFF38_3536)
+            };
+            stag(c, q.shift(0.0, 80.0).scale(1.12, 1.02), main, horn);
         }
     }
 }
 
-fn back(c: &mut Canvas, r: Rect, p: Place, u: f32) {
-    let rad = 7.0 * u;
-    c.round(r, rad, CREAM);
-    c.round(r.grow(-4.5 * u), 4.0 * u, NAVY);
-    c.frame(r.grow(-8.0 * u), 3.0 * u, 0.9 * u, alpha(GOLD, 0xB0));
-    for (x, y, s) in [(22.0, 26.0, 5.0), (78.0, 32.0, 4.0), (30.0, 46.0, 3.0), (72.0, 50.0, 3.0)] {
-        for q in [p, p.shift(100.0, TALL).scale(-1.0, -1.0)] {
-            c.fill(&pip(3), q.shift(x, y).scale(s, s * 1.3), alpha(GOLD, 0xA0));
+/// Plumage: rows of small feathers, and one large one in the middle.
+fn back(c: &mut Canvas, p: Place) {
+    let field = Rect::new(5.0, 5.0, 90.0, TALL - 10.0);
+    c.fill(&Path::new().round(field, 3.0), p, NAVY);
+    let mut lines = Path::new();
+    for row in 0..14 {
+        let y = 8.0 + row as f32 * 9.0;
+        let odd = row % 2;
+        for col in 0..9 - odd {
+            let x = 10.0 + odd as f32 * 5.0 + col as f32 * 10.0;
+            if !c.sees(p, Rect::new(x - 5.0, y, 10.0, 11.0)) {
+                continue;
+            }
+            lines = lines
+                .go(x - 5.0, y)
+                .cubic(x - 5.0, y + 5.5, x - 2.6, y + 8.4, x, y + 10.0)
+                .cubic(x + 2.6, y + 8.4, x + 5.0, y + 5.5, x + 5.0, y)
+                .line(x + 4.0, y)
+                .cubic(x + 4.0, y + 4.8, x + 2.0, y + 7.3, x, y + 8.6)
+                .cubic(x - 2.0, y + 7.3, x - 4.0, y + 4.8, x - 4.0, y)
+                .go(x - 0.45, y + 0.5)
+                .line(x - 0.45, y + 5.5)
+                .line(x + 0.45, y + 5.5)
+                .line(x + 0.45, y + 0.5);
         }
     }
-    moon(c, p.shift(50.0, TALL / 2.0).scale(46.0, 46.0), MOON);
-    feather(c, p.shift(50.0, TALL / 2.0).turn(0.6), CREAM, 0xFF8C_7A63);
+    c.fill(&lines, p, 0xA0E9_EEF5);
+    if !c.sees(p, Rect::new(25.0, 46.0, 50.0, 50.0)) {
+        return;
+    }
+    let q = p.shift(50.0, TALL / 2.0);
+    c.fill(&Path::new().oval(0.0, 0.0, 24.5, 24.5), q, CREAM);
+    c.fill(&Path::new().oval(0.0, 0.0, 22.0, 22.0), q, NAVY);
+    feather(c, q.shift(0.0, 1.0).turn(0.35).scale(0.5, 0.5), CREAM, 0xFF8F_A6C4);
 }
 
 /// Where a pile may lie: a quiet outline, with a sign for what goes there.
 pub fn slot(c: &mut Canvas, r: Rect, sign: Option<u8>) {
     let u = r.w / 100.0;
-    c.round(r, 7.0 * u, 0x1C00_0000);
-    c.frame(r, 7.0 * u, 1.6 * u, 0x38FF_FFFF);
+    c.round(r, 6.0 * u, 0x2000_0000);
     let q = Place::at(r.x + r.w / 2.0, r.y + r.h / 2.0, u);
     match sign {
         Some(9) => {
-            let ring = Path::new().oval(0.0, 0.0, 17.0, 17.0).hole(Path::new().oval(0.0, 0.0, 13.5, 13.5));
-            c.fill(&ring, q, 0x40FF_FFFF);
+            let ring = Path::new().oval(0.0, 0.0, 19.0, 19.0).hole(Path::new().oval(0.0, 0.0, 14.0, 14.0));
+            c.fill(&ring, q, 0x38FF_FFFF);
         }
-        Some(s) => c.fill(&pip(s), q.scale(38.0, 38.0), 0x26FF_FFFF),
+        Some(s) => c.fill(&pip(s), q.scale(44.0, 44.0), 0x30FF_FFFF),
         None => {}
     }
 }
@@ -385,10 +466,10 @@ pub fn tile(c: &mut Canvas, r: Rect, t: u8, free: bool, chosen: bool) {
     c.shadow(Rect::new(r.x - d, r.y + d, r.w, r.h), rad, 10.0 * u, 3.0 * u, 0.3);
     // The body: green below, ivory on it, the face on top.
     let step = |k: f32| Rect::new(r.x - d * k, r.y + d * k, r.w, r.h);
-    c.round(step(1.0), rad, 0xFF2C_6B52);
-    c.round(step(0.55), rad, 0xFFCF_C3A6);
-    c.round(r, rad, 0xFFE9_DFC6);
-    c.round(r.grow(-2.5 * u), rad * 0.8, if chosen { 0xFFFF_E9B8 } else { CREAM });
+    c.round(step(1.0), rad, 0xFF1D_3B5E);
+    c.round(step(0.55), rad, 0xFFC9_C7BC);
+    c.round(r, rad, 0xFFE2_E0D6);
+    c.round(r.grow(-2.5 * u), rad * 0.8, if chosen { 0xFFFF_EFB0 } else { CREAM });
     face(c, Place::at(r.x, r.y, u), t);
     if !free {
         c.round(r, rad, 0x3A2A_2A22);
@@ -408,7 +489,7 @@ fn face(c: &mut Canvas, p: Place, t: u8) {
             c.letter(Face::Tile, n, size, 50.0, 36.0, p, INK);
             c.letter(Face::Tile, '萬', 52.0, 50.0, 91.0, p, RED);
         }
-        9 => feather(c, p.shift(50.0, 64.0).turn(0.35).scale(1.35, 1.35), GREEN, 0xFF1C_4A35),
+        9 => feather(c, p.shift(52.0, 64.0).turn(0.3).scale(1.2, 1.2), GREEN, 0xFF1C_4A35),
         10..18 => {
             let rows: &[&[f32]] = match t - 8 {
                 2 => &[&[50.0], &[50.0]],
@@ -583,14 +664,14 @@ pub fn square(c: &mut Canvas, r: Rect, s: Square) {
     let u = r.w / 100.0;
     let p = Place::at(r.x + r.w / 2.0, r.y + r.h / 2.0, u);
     let r = r.grow(-3.5 * u);
-    let rad = 14.0 * u;
+    let rad = 11.0 * u;
     match s {
         Square::Shut | Square::Flag | Square::Wrong => {
             c.round(Rect::new(r.x, r.y + 5.0 * u, r.w, r.h), rad, 0x5000_0000);
-            c.round(r, rad, 0xFFD8_CBAE);
-            c.round(Rect::new(r.x, r.y, r.w, r.h - 6.0 * u), rad, 0xFFF1_E8D2);
+            c.round(r, rad, 0xFFC4_C6C2);
+            c.round(Rect::new(r.x, r.y, r.w, r.h - 6.0 * u), rad, 0xFFF4_F3EE);
             if !matches!(s, Square::Shut) {
-                feather(c, p.shift(-2.0, 0.0).turn(0.35).scale(1.05, 1.05), RED, 0xFF6E_231B);
+                feather(c, p.shift(1.0, -2.0).turn(0.3).scale(0.92, 0.92), RED, 0xFF7A_1512);
             }
             if matches!(s, Square::Wrong) {
                 for x in [-1.0, 1.0] {
@@ -599,7 +680,7 @@ pub fn square(c: &mut Canvas, r: Rect, s: Square) {
             }
         }
         Square::Mine { hit } => {
-            c.round(r, rad, if hit { 0xFFF0_C9A0 } else { 0x4000_0000 });
+            c.round(r, rad, if hit { 0xFFFF_DD7A } else { 0x4000_0000 });
             moon(c, p.scale(62.0, 62.0), MOON);
         }
         Square::Open(n) => {
@@ -621,11 +702,28 @@ pub fn square(c: &mut Canvas, r: Rect, s: Square) {
     }
 }
 
-/// The sign of the program, 100 units across: a feather over a red moon.
-pub fn emblem(c: &mut Canvas, p: Place) {
-    c.fill(&Path::new().round(Rect::new(-50.0, -50.0, 100.0, 100.0), 23.0), p, NAVY);
-    moon(c, p.scale(66.0, 66.0), MOON);
-    feather(c, p.shift(-1.0, 0.0).turn(0.6).scale(1.24, 1.24), CREAM, 0xFF8C_7A63);
+/// The program's icon, 100 units across: the top card of a deck, with a
+/// feather for its suit.
+#[cfg(test)]
+pub fn emblem(c: &mut Canvas, p: Place, small: bool) {
+    let card = Rect::new(-31.0, -41.0, 62.0, 82.0);
+    let shape = Path::new().round(card, 11.0);
+    if small {
+        // At 16 to 24 pixels only one card and a stout feather survive.
+        let q = p.turn(0.12);
+        c.fill(&Path::new().round(card.grow(3.0), 13.0), q.shift(-6.0, 0.0).turn(-0.2), 0xFF1D_5E43);
+        c.fill(&Path::new().round(card.grow(3.0), 13.0), q.shift(5.0, 0.0), 0xFFFF_FFFF);
+        return feather(c, q.shift(7.0, 1.0).turn(0.2).scale(0.98, 0.98), RED, 0xFF8E_1A18);
+    }
+    let last = p.shift(-9.0, 3.0).turn(-0.3);
+    c.fill(&shape, last, 0xFF17_4A36);
+    let second = p.shift(-3.0, 1.0).turn(-0.09);
+    c.fill(&shape, second, 0xFF2A_8A62);
+    let top = p.shift(6.0, -1.0).turn(0.13);
+    // A thin edge, so that white stays a card on a white screen.
+    c.fill(&Path::new().round(card.grow(1.6), 12.4), top, 0x6006_1F16);
+    c.fill(&shape, top, 0xFFFF_FFFF);
+    feather(c, top.shift(1.5, 1.0).turn(0.22).scale(0.9, 0.9), RED, 0xFF8E_1A18);
 }
 
 #[cfg(test)]
@@ -637,7 +735,7 @@ pub mod tests {
     fn sheet() {
         let Ok(dir) = std::env::var("PLUME_SHOTS") else { return };
         let mut c = Canvas::new(1420, 1000);
-        c.table(TABLES[0].0, TABLES[0].1, (0.5, 0.35));
+        c.cloth(TABLES[0].0);
         for i in 0..52u8 {
             let r = Rect::new(
                 12.0 + (i % 13) as f32 * 108.0,
@@ -656,12 +754,13 @@ pub mod tests {
                 0.0,
             );
         }
-        emblem(&mut c, Place::at(1300.0, 720.0, 1.6));
-        emblem(&mut c, Place::at(1240.0, 850.0, 0.32));
-        emblem(&mut c, Place::at(1290.0, 850.0, 0.16));
+        emblem(&mut c, Place::at(1300.0, 720.0, 2.0), false);
+        emblem(&mut c, Place::at(1240.0, 860.0, 0.48), false);
+        emblem(&mut c, Place::at(1300.0, 860.0, 0.32), false);
+        emblem(&mut c, Place::at(1350.0, 860.0, 0.16), true);
         write(&c, &format!("{dir}/cards.ppm"));
         let mut c = Canvas::new(1100, 620);
-        c.table(TABLES[1].0, TABLES[1].1, (0.5, 0.35));
+        c.cloth(TABLES[1].0);
         for t in 0..42u8 {
             let r = Rect::new(30.0 + (t % 9) as f32 * 90.0, 20.0 + (t / 9) as f32 * 115.0, 78.0, 100.0);
             tile(&mut c, r, t, t % 9 != 8, t == 3);
@@ -690,7 +789,7 @@ pub mod tests {
                 let mut c = Canvas::new(size, size);
                 c.px.fill(ground);
                 let s = size as f32;
-                emblem(&mut c, Place::at(s / 2.0, s / 2.0, s / 100.0));
+                emblem(&mut c, Place::at(s / 2.0, s / 2.0, s / 100.0), size < 32);
                 write(&c, &format!("{dir}/icon-{size}-{name}.ppm"));
             }
         }

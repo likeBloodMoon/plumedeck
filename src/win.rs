@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
-use crate::app::{App, Key, MIN};
+use crate::app::{App, Key, MIN, Part};
 use crate::gfx::{Canvas, Rect};
 
 type Handle = *mut c_void;
@@ -138,6 +138,11 @@ unsafe extern "system" {
     fn FindWindowW(class: *const u16, title: *const u16) -> Handle;
     fn SetForegroundWindow(hwnd: Handle) -> i32;
     fn IsIconic(hwnd: Handle) -> i32;
+    fn IsZoomed(hwnd: Handle) -> i32;
+    fn GetWindowRect(hwnd: Handle, r: *mut Area) -> i32;
+    fn GetSystemMetricsForDpi(what: i32, dpi: u32) -> i32;
+    fn ScreenToClient(hwnd: Handle, p: *mut Point) -> i32;
+    fn PostMessageW(hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -> i32;
 }
 #[link(name = "gdi32")]
 unsafe extern "system" {
@@ -159,6 +164,7 @@ unsafe extern "system" {
 #[link(name = "dwmapi")]
 unsafe extern "system" {
     fn DwmSetWindowAttribute(hwnd: Handle, what: u32, value: *const u32, size: u32) -> i32;
+    fn DwmExtendFrameIntoClientArea(hwnd: Handle, margins: *const Area) -> i32;
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -177,7 +183,8 @@ struct Win {
     canvas: Canvas,
     file: PathBuf,
     title: &'static str,
-    edge: u32,
+    /// The window button that is held down.
+    held: Option<Part>,
     ticking: bool,
     tracking: bool,
 }
@@ -242,14 +249,12 @@ unsafe fn after(hwnd: Handle) {
             }
             let title = (w.app.title() != w.title).then(|| w.app.title());
             w.title = w.app.title();
-            let edge = (w.app.edge() != w.edge).then(|| w.app.edge());
-            w.edge = w.app.edge();
             let wait = w.app.wait();
             let was = std::mem::replace(&mut w.ticking, wait.is_some());
-            (title, edge, wait, was)
+            (title, wait, was)
         });
         ReleaseDC(hwnd, hdc);
-        let Some((title, edge, wait, was)) = out else { return };
+        let Some((title, wait, was)) = out else { return };
         match wait {
             Some(ms) => {
                 SetTimer(hwnd, TICK, ms, null());
@@ -262,12 +267,6 @@ unsafe fn after(hwnd: Handle) {
         SetTimer(hwnd, REST, 1200, null());
         if let Some(t) = title {
             SetWindowTextW(hwnd, wide(t).as_ptr());
-        }
-        if let Some(c) = edge {
-            // Windows 11 paints the title bar in the table's colour; older
-            // ones say no, and that's fine.
-            let bgr = ((c & 255) << 16) | (c & 0xFF00) | ((c >> 16) & 255);
-            DwmSetWindowAttribute(hwnd, 35, &bgr, 4);
         }
     }
 }
@@ -323,6 +322,28 @@ fn key_of(code: usize) -> Option<Key> {
     })
 }
 
+/// How thick the edge is that sizes the window.
+unsafe fn border(hwnd: Handle) -> i32 {
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        GetSystemMetricsForDpi(33, dpi) + GetSystemMetricsForDpi(92, dpi)
+    }
+}
+
+/// Where a point on the screen lies on our bar.
+unsafe fn part_at(hwnd: Handle, lp: isize) -> Option<Part> {
+    let mut p = Point {
+        x: (lp & 0xFFFF) as i16 as i32,
+        y: ((lp >> 16) & 0xFFFF) as i16 as i32,
+    };
+    unsafe { ScreenToClient(hwnd, &mut p) };
+    with(|w| w.app.part_at(p.x as f32, p.y as f32))
+}
+
+/// Windows' names for the parts, so that snapping, dragging and the menu
+/// on the maximise button work as in any other window.
+const NAMES: [(Part, isize); 4] = [(Part::Grip, 2), (Part::Min, 8), (Part::Max, 9), (Part::Close, 20)];
+
 unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> isize {
     let (x, y) = ((lp & 0xFFFF) as i16 as f32, ((lp >> 16) & 0xFFFF) as i16 as f32);
     unsafe {
@@ -339,7 +360,11 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
                     let (w, h) = ((lp & 0xFFFF) as i32, ((lp >> 16) & 0xFFFF) as i32);
                     // A window too small for the layout shrinks the layout.
                     let fits = (w as f32 / MIN.0 as f32).min(h as f32 / MIN.1 as f32).max(0.2);
-                    with(|win| win.app.resize(w, h, dpi.min(fits)));
+                    let zoomed = wp == 2;
+                    with(|win| {
+                        win.app.maximised = zoomed;
+                        win.app.resize(w, h, dpi.min(fits));
+                    });
                     after(hwnd);
                 }
                 0
@@ -360,6 +385,79 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
                 SetTimer(hwnd, REST, 1200, null());
                 0
             }
+            // The frame: keep the edges, but give the title bar's room to us.
+            0x0083 if wp == 1 => {
+                let r = lp as *mut Area;
+                let top = (*r).top;
+                DefWindowProcW(hwnd, msg, wp, lp);
+                // A maximised window hangs over the screen by its border.
+                (*r).top = top + if IsZoomed(hwnd) != 0 { border(hwnd) } else { 0 };
+                0
+            }
+            // What lies under the mouse.
+            0x0084 => {
+                let edge = DefWindowProcW(hwnd, msg, wp, lp);
+                if edge != 1 {
+                    return edge;
+                }
+                let mut r = Area::default();
+                GetWindowRect(hwnd, &mut r);
+                let part = part_at(hwnd, lp);
+                let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+                let button = matches!(part, Some(Part::Min | Part::Max | Part::Close));
+                let grab = if button { 3 } else { border(hwnd) };
+                if IsZoomed(hwnd) == 0 && y < r.top + grab {
+                    return 12;
+                }
+                NAMES.iter().find(|(p, _)| Some(*p) == part).map_or(1, |(_, n)| *n)
+            }
+            // The mouse on the bar: move, away, press, let go.
+            0x00A0 => {
+                let part = NAMES.iter().find(|(_, n)| *n == wp as isize).map(|(p, _)| *p);
+                with(|w| {
+                    w.app.over_part(part);
+                    w.app.mouse_leave();
+                });
+                let mut t = TrackMouse {
+                    size: size_of::<TrackMouse>() as u32,
+                    flags: 0x12,
+                    hwnd,
+                    hover: 0,
+                };
+                TrackMouseEvent(&mut t);
+                after(hwnd);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            0x02A2 => {
+                with(|w| {
+                    w.app.over_part(None);
+                    w.held = None;
+                });
+                after(hwnd);
+                0
+            }
+            0x00A1 if matches!(wp, 8 | 9 | 20) => {
+                with(|w| w.held = NAMES.iter().find(|(_, n)| *n == wp as isize).map(|(p, _)| *p));
+                0
+            }
+            0x00A2 if matches!(wp, 8 | 9 | 20) => {
+                let held = with(|w| w.held.take()).flatten();
+                match (held, wp) {
+                    (Some(Part::Min), 8) => {
+                        ShowWindow(hwnd, 6);
+                    }
+                    (Some(Part::Max), 9) => {
+                        ShowWindow(hwnd, if IsZoomed(hwnd) != 0 { 9 } else { 3 });
+                    }
+                    (Some(Part::Close), 20) => {
+                        PostMessageW(hwnd, 0x0010, 0, 0);
+                    }
+                    _ => {}
+                }
+                0
+            }
+            // Active or not: the frame is ours, nothing to repaint.
+            0x0086 => DefWindowProcW(hwnd, msg, wp, -1),
             // Close, or Windows shuts down.
             0x0010 => {
                 save(hwnd);
@@ -400,6 +498,7 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
             // Mouse: move, left down (also twice), left up, right down.
             0x0200 => {
                 let track = with(|w| {
+                    w.app.over_part(None);
                     w.app.mouse_move(x, y);
                     !std::mem::replace(&mut w.tracking, true)
                 });
@@ -495,7 +594,7 @@ pub fn run() {
                 canvas: Canvas::new(0, 0),
                 file,
                 title: "",
-                edge: 0,
+                held: None,
                 ticking: false,
                 tracking: false,
             })
@@ -548,6 +647,13 @@ pub fn run() {
             return;
         }
         DwmSetWindowAttribute(hwnd, 20, &1, 4);
+        // Keeps the shadow and the round corners though the title bar is ours.
+        let thin = Area {
+            bottom: 1,
+            ..Default::default()
+        };
+        DwmExtendFrameIntoClientArea(hwnd, &thin);
+        SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, 0x37);
         match placed {
             Some(mut p) => {
                 // Never starts minimised.
