@@ -7,12 +7,18 @@ mod app;
 mod art;
 mod cards;
 mod gfx;
+#[cfg(windows)]
+mod memory;
 mod mines;
 mod rng;
 mod theme;
 mod tiles;
 #[cfg(windows)]
 mod win;
+
+#[cfg(windows)]
+#[global_allocator]
+static MEMORY: memory::Direct = memory::Direct;
 
 #[cfg(windows)]
 fn main() {

@@ -259,8 +259,8 @@ impl Canvas {
     pub fn turn_to(&mut self, w: i32, h: i32, part: [i32; 4]) {
         (self.w, self.h, self.part, self.clip) = (w, h, part, part);
         self.px.clear();
-        // Large blocks come straight from Windows and go straight back;
-        // small ones of many sizes would leave holes in the heap.
+        // Always one size, so that it is a large block (see memory.rs) and
+        // leaves no holes in the heap.
         self.px.reserve_exact(BLOCK);
         self.acc.reserve_exact(BLOCK / 2);
         self.px.resize(((part[2] - part[0]) * (part[3] - part[1])) as usize, 0);
