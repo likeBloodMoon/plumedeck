@@ -39,7 +39,15 @@ Click a card and it goes where it fits, or drag it yourself. Every kind of game 
 It is one file, written in Rust with no libraries beyond Rust's own. It draws everything itself. Each build is weighed with [strawweight](https://github.com/likeBloodMoon/strawweight) on Windows, at rest and while a script plays all five games, and fails if it gets too heavy:
 
 ```
-SCORECARD
+onemeg · utility class
+  PASS  file         588 KB  [###########.........]  of 1.00 MB
+  PASS  memory      1.18 MB  [##..................]  of 10.00 MB
+  PASS  peak        3.55 MB  [####................]  of 20.00 MB
+  PASS  kept         476 KB  [#########...........]  of 1.00 MB
+  PASS  idle CPU      0.3 %  [############........]  of 0.5 %
+  PASS  freeze        31 ms  [######..............]  of 100 ms
+  PASS  startup       94 ms  [######..............]  of 300 ms
+under budget
 ```
 
 ## What it can't do yet
