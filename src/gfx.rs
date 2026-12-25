@@ -228,6 +228,9 @@ pub struct Canvas {
     acc: Vec<f32>,
 }
 
+/// Pixels in the largest piece drawn at once.
+pub const BLOCK: usize = 320_000;
+
 fn blend(dst: &mut u32, c: Color, a: u32) {
     // a is 0..=256
     if a >= 256 {
@@ -256,6 +259,10 @@ impl Canvas {
     pub fn turn_to(&mut self, w: i32, h: i32, part: [i32; 4]) {
         (self.w, self.h, self.part, self.clip) = (w, h, part, part);
         self.px.clear();
+        // Large blocks come straight from Windows and go straight back;
+        // small ones of many sizes would leave holes in the heap.
+        self.px.reserve_exact(BLOCK);
+        self.acc.reserve_exact(BLOCK / 2);
         self.px.resize(((part[2] - part[0]) * (part[3] - part[1])) as usize, 0);
     }
 
@@ -349,7 +356,7 @@ impl Canvas {
             }
         }
         // Scratch memory for a shape as large as the window isn't kept.
-        self.acc = if acc.capacity() > 400_000 { Vec::new() } else { acc };
+        self.acc = if acc.capacity() > BLOCK * 2 { Vec::new() } else { acc };
     }
 
     /// A rectangle with round corners, the shape drawn most.

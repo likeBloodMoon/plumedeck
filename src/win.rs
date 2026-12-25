@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
 use crate::app::{App, Key, MIN, Part};
-use crate::gfx::{Canvas, Rect};
+use crate::gfx::{BLOCK, Canvas, Rect};
 
 type Handle = *mut c_void;
 
@@ -211,7 +211,7 @@ unsafe fn show(w: &mut Win, hdc: Handle, area: Rect) {
     if l >= r || t >= b {
         return;
     }
-    let rows = (320_000 / (r - l)).max(1);
+    let rows = (BLOCK as i32 / (r - l)).max(1);
     let mut y = t;
     while y < b {
         let to = (y + rows).min(b);
