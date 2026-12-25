@@ -174,8 +174,7 @@ unsafe extern "system" {
 
 /// Runs animations and takes messages away; only set while one is due.
 const TICK: usize = 1;
-/// Once, a moment after the last move: saves, and gives the picture's
-/// memory back.
+/// Once, a moment after the last move: saves.
 const REST: usize = 2;
 
 struct Win {
@@ -251,6 +250,9 @@ unsafe fn after(hwnd: Handle) {
             w.title = w.app.title();
             let wait = w.app.wait();
             let was = std::mem::replace(&mut w.ticking, wait.is_some());
+            if wait.is_none() {
+                w.canvas = Canvas::new(0, 0);
+            }
             (title, wait, was)
         });
         ReleaseDC(hwnd, hdc);
@@ -264,10 +266,17 @@ unsafe fn after(hwnd: Handle) {
             }
             None => {}
         }
-        SetTimer(hwnd, REST, 1200, null());
         if let Some(t) = title {
             SetWindowTextW(hwnd, wide(t).as_ptr());
         }
+    }
+}
+
+/// After what the player does: as above, and saves soon.
+unsafe fn played(hwnd: Handle) {
+    unsafe {
+        after(hwnd);
+        SetTimer(hwnd, REST, 1200, null());
     }
 }
 
@@ -381,8 +390,8 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
                         Rect::new(a.left as f32, a.top as f32, (a.right - a.left) as f32, (a.bottom - a.top) as f32),
                     )
                 });
+                with(|w| w.canvas = Canvas::new(0, 0));
                 EndPaint(hwnd, &p);
-                SetTimer(hwnd, REST, 1200, null());
                 0
             }
             // The frame: keep the edges, but give the title bar's room to us.
@@ -479,7 +488,7 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
             0x0100 => {
                 if let Some(k) = key_of(wp) {
                     with(|w| w.app.key(k, now()));
-                    after(hwnd);
+                    played(hwnd);
                 }
                 0
             }
@@ -487,11 +496,10 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
             0x0113 => {
                 if wp == TICK {
                     with(|w| w.app.tick(now()));
-                    after(hwnd);
+                    played(hwnd);
                 } else {
                     KillTimer(hwnd, REST);
                     save(hwnd);
-                    with(|w| w.canvas = Canvas::new(0, 0));
                 }
                 0
             }
@@ -517,18 +525,18 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
             0x0201 | 0x0203 => {
                 SetCapture(hwnd);
                 with(|w| w.app.mouse_down(x, y, now()));
-                after(hwnd);
+                played(hwnd);
                 0
             }
             0x0202 => {
                 with(|w| w.app.mouse_up(x, y, now()));
                 ReleaseCapture();
-                after(hwnd);
+                played(hwnd);
                 0
             }
             0x0204 | 0x0206 => {
                 with(|w| w.app.right_down(x, y, now()));
-                after(hwnd);
+                played(hwnd);
                 0
             }
             // Capture taken by something else, mouse gone.
