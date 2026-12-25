@@ -1,0 +1,3 @@
+# The program brings the C runtime with it, so it is one file that just runs.
+[target.'cfg(target_env = "msvc")']
+rustflags = ["-C", "target-feature=+crt-static"]

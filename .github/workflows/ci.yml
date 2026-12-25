@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo fmt --check
+      - run: cargo test --locked
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+
+      # strawweight's desktop scale: https://github.com/likeBloodMoon/strawweight
+      - uses: actions/checkout@v5
+        with:
+          repository: likeBloodMoon/strawweight
+          ref: 9b26f568714179e7bd2c2f100e5dbe56081dd8aa
+          path: strawweight
+      - name: Weigh it, at rest and at work
+        shell: bash
+        run: |
+          cargo build --release --manifest-path strawweight/skills/onemeg/scale/Cargo.toml
+          games=$(cygpath -w "$RUNNER_TEMP/games.dat")
+          set +e
+          NO_COLOR=1 strawweight/skills/onemeg/scale/target/release/onemeg.exe weigh target/release/plumedeck.exe -- "$games" | tee scorecard.txt
+          code=${PIPESTATUS[0]}
+          { echo '### Plumedeck on the scale'; echo '```'; cat scorecard.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+
+      - name: Open it, play, close it, open it again
+        if: always()
+        shell: pwsh
+        run: ./tools/pictures.ps1 (Resolve-Path target/release/plumedeck.exe) pictures
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: plumedeck
+          path: |
+            target/release/plumedeck.exe
+            scorecard.txt
+            pictures
