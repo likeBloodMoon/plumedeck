@@ -164,7 +164,6 @@ unsafe extern "system" {
 #[link(name = "dwmapi")]
 unsafe extern "system" {
     fn DwmSetWindowAttribute(hwnd: Handle, what: u32, value: *const u32, size: u32) -> i32;
-    fn DwmExtendFrameIntoClientArea(hwnd: Handle, margins: *const Area) -> i32;
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -655,12 +654,7 @@ pub fn run() {
             return;
         }
         DwmSetWindowAttribute(hwnd, 20, &1, 4);
-        // Keeps the shadow and the round corners though the title bar is ours.
-        let thin = Area {
-            bottom: 1,
-            ..Default::default()
-        };
-        DwmExtendFrameIntoClientArea(hwnd, &thin);
+        // Asks for the frame again, now that the title bar is ours.
         SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, 0x37);
         match placed {
             Some(mut p) => {

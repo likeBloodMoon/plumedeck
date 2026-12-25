@@ -1,0 +1,37 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Stage and checksum
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item target/release/plumedeck.exe out/
+          "{0}  plumedeck.exe" -f (Get-FileHash out/plumedeck.exe -Algorithm SHA256).Hash.ToLower() | Set-Content -Encoding ascii out/SHA256SUMS
+      # gh attestation verify plumedeck.exe --repo likeBloodMoon/plumedeck
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: out/plumedeck.exe
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) { gh release upload $tag out/plumedeck.exe out/SHA256SUMS --clobber }
+          else { gh release create $tag out/plumedeck.exe out/SHA256SUMS --title "Plumedeck $tag" --notes "See the README for what is in it." }
