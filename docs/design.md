@@ -52,7 +52,7 @@ Things start quickly and land gently, and nothing moves unless you moved it. The
 | The start menu changes its picture, and the feather glides to the name | 300 ms |
 | The result comes in | 380 ms |
 
-Every picture is ready within one refresh of a 165 Hz screen in normal play. `PLUME_BENCH=1 cargo test --release bench -- --nocapture` measures it, and `PLUME_FILM=folder cargo test film` writes the animations as pictures.
+Moving and dragging cards takes about a millisecond per picture, so it keeps up with a 165 Hz screen. A whole deal in a very large window takes up to twice the time such a screen allows. `PLUME_BENCH=1 cargo test --release bench -- --nocapture` measures it, and `PLUME_FILM=folder cargo test film` writes the animations as pictures.
 
 ## Pictures
 

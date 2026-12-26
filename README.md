@@ -40,13 +40,13 @@ It is one file, written in Rust with no libraries beyond Rust's own. It draws ev
 
 ```
 onemeg · utility class
-  PASS  file         588 KB  [###########.........]  of 1.00 MB
-  PASS  memory      1.18 MB  [##..................]  of 10.00 MB
-  PASS  peak        3.55 MB  [####................]  of 20.00 MB
-  PASS  kept         476 KB  [#########...........]  of 1.00 MB
+  PASS  file         629 KB  [############........]  of 1.00 MB
+  PASS  memory      1.21 MB  [##..................]  of 10.00 MB
+  PASS  peak       13.23 MB  [#############.......]  of 20.00 MB
+  PASS  kept         284 KB  [######..............]  of 1.00 MB
   PASS  idle CPU      0.3 %  [############........]  of 0.5 %
-  PASS  freeze        31 ms  [######..............]  of 100 ms
-  PASS  startup       94 ms  [######..............]  of 300 ms
+  PASS  freeze        44 ms  [#########...........]  of 100 ms
+  PASS  startup       57 ms  [####................]  of 300 ms
 under budget
 ```
 
