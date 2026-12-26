@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 
-use crate::app::{App, Key, MIN, Part};
+use crate::app::{App, FRAME, Key, MIN, Part};
 use crate::gfx::{BLOCK, Canvas, Rect};
 
 type Handle = *mut c_void;
@@ -113,6 +113,7 @@ unsafe extern "system" {
     fn DestroyWindow(hwnd: Handle) -> i32;
     fn ShowWindow(hwnd: Handle, how: i32) -> i32;
     fn GetMessageW(msg: *mut Msg, hwnd: Handle, min: u32, max: u32) -> i32;
+    fn PeekMessageW(msg: *mut Msg, hwnd: Handle, min: u32, max: u32, remove: u32) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
     fn PostQuitMessage(code: i32);
     fn SetTimer(hwnd: Handle, id: usize, ms: u32, callback: *const c_void) -> usize;
@@ -163,17 +164,21 @@ unsafe extern "system" {
 }
 #[link(name = "dwmapi")]
 unsafe extern "system" {
+    fn DwmFlush() -> i32;
     fn DwmSetWindowAttribute(hwnd: Handle, what: u32, value: *const u32, size: u32) -> i32;
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetModuleHandleW(name: *const u16) -> Handle;
-    fn GetTickCount64() -> u64;
+    fn QueryPerformanceCounter(count: *mut i64) -> i32;
+    fn QueryPerformanceFrequency(per_second: *mut i64) -> i32;
+    fn Sleep(ms: u32);
 }
 
-/// Runs animations and takes messages away; only set while one is due.
+/// Takes a message or a hint away; only set while one is due.
 const TICK: usize = 1;
-/// Once, a moment after the last move: saves.
+/// Once, a moment after the last move: saves, and gives the memory of the
+/// ready pictures back.
 const REST: usize = 2;
 
 struct Win {
@@ -199,8 +204,15 @@ fn with<T>(f: impl FnOnce(&mut Win) -> T) -> Option<T> {
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
+/// Milliseconds, exact to the last one. The simpler clocks of Windows go on
+/// in steps of 16, which shows on a screen that is faster than that.
 fn now() -> u64 {
-    unsafe { GetTickCount64() }
+    let (mut count, mut per) = (0, 0);
+    unsafe {
+        QueryPerformanceCounter(&mut count);
+        QueryPerformanceFrequency(&mut per);
+    }
+    (count as i128 * 1000 / per.max(1) as i128) as u64
 }
 
 /// Draws `area` in bands, each finished before it is shown.
@@ -237,7 +249,7 @@ unsafe fn show(w: &mut Win, hdc: Handle, area: Rect) {
     }
 }
 
-/// After every event: draws what changed and sets the timers.
+/// Draws what changed, and sets the timer for what is due later.
 unsafe fn after(hwnd: Handle) {
     unsafe {
         let hdc = GetDC(hwnd);
@@ -247,11 +259,8 @@ unsafe fn after(hwnd: Handle) {
             }
             let title = (w.app.title() != w.title).then(|| w.app.title());
             w.title = w.app.title();
-            let wait = w.app.wait();
+            let wait = w.app.wait().filter(|ms| *ms != FRAME);
             let was = std::mem::replace(&mut w.ticking, wait.is_some());
-            if wait.is_none() {
-                w.canvas = Canvas::new(0, 0);
-            }
             (title, wait, was)
         });
         ReleaseDC(hwnd, hdc);
@@ -271,12 +280,26 @@ unsafe fn after(hwnd: Handle) {
     }
 }
 
-/// After what the player does: as above, and saves soon.
-unsafe fn played(hwnd: Handle) {
+/// One picture for the screen: waits until it is shown the last one, so the
+/// next is made as late, and with the mouse as fresh, as can be.
+unsafe fn frame(hwnd: Handle) {
     unsafe {
+        if DwmFlush() != 0 {
+            Sleep(6);
+        }
+        with(|w| {
+            if w.app.wait() == Some(FRAME) {
+                w.app.tick(now());
+            }
+        });
         after(hwnd);
-        SetTimer(hwnd, REST, 1200, null());
+        SetTimer(hwnd, REST, 1500, null());
     }
+}
+
+/// Whether there is anything to draw before the next event.
+fn due() -> bool {
+    with(|w| w.app.wait() == Some(FRAME) || w.app.dirty()) == Some(true)
 }
 
 unsafe fn save(hwnd: Handle) {
@@ -389,8 +412,8 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
                         Rect::new(a.left as f32, a.top as f32, (a.right - a.left) as f32, (a.bottom - a.top) as f32),
                     )
                 });
-                with(|w| w.canvas = Canvas::new(0, 0));
                 EndPaint(hwnd, &p);
+                SetTimer(hwnd, REST, 1500, null());
                 0
             }
             // The frame: keep the edges, but give the title bar's room to us.
@@ -433,7 +456,7 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
                     hover: 0,
                 };
                 TrackMouseEvent(&mut t);
-                after(hwnd);
+
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             0x02A2 => {
@@ -441,7 +464,7 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
                     w.app.over_part(None);
                     w.held = None;
                 });
-                after(hwnd);
+
                 0
             }
             0x00A1 if matches!(wp, 8 | 9 | 20) => {
@@ -487,7 +510,6 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
             0x0100 => {
                 if let Some(k) = key_of(wp) {
                     with(|w| w.app.key(k, now()));
-                    played(hwnd);
                 }
                 0
             }
@@ -495,10 +517,13 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
             0x0113 => {
                 if wp == TICK {
                     with(|w| w.app.tick(now()));
-                    played(hwnd);
+                    after(hwnd);
                 } else {
                     KillTimer(hwnd, REST);
-                    save(hwnd);
+                    if with(|w| w.app.changed()) == Some(true) {
+                        save(hwnd);
+                    }
+                    with(|w| w.canvas.rest());
                 }
                 0
             }
@@ -506,7 +531,7 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
             0x0200 => {
                 let track = with(|w| {
                     w.app.over_part(None);
-                    w.app.mouse_move(x, y);
+                    w.app.mouse_move(x, y, now());
                     !std::mem::replace(&mut w.tracking, true)
                 });
                 if track == Some(true) {
@@ -518,30 +543,30 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
                     };
                     TrackMouseEvent(&mut t);
                 }
-                after(hwnd);
+
                 0
             }
             0x0201 | 0x0203 => {
                 SetCapture(hwnd);
                 with(|w| w.app.mouse_down(x, y, now()));
-                played(hwnd);
+
                 0
             }
             0x0202 => {
                 with(|w| w.app.mouse_up(x, y, now()));
                 ReleaseCapture();
-                played(hwnd);
+
                 0
             }
             0x0204 | 0x0206 => {
                 with(|w| w.app.right_down(x, y, now()));
-                played(hwnd);
+
                 0
             }
             // Capture taken by something else, mouse gone.
             0x0215 => {
                 with(|w| w.app.cancel());
-                after(hwnd);
+
                 0
             }
             0x02A3 => {
@@ -549,7 +574,7 @@ unsafe extern "system" fn proc(hwnd: Handle, msg: u32, wp: usize, lp: isize) -> 
                     w.tracking = false;
                     w.app.mouse_leave();
                 });
-                after(hwnd);
+
                 0
             }
             // Moved to a screen with another scale.
@@ -588,6 +613,9 @@ pub fn run() {
             .map_or(1, |d| d.as_secs() as u32 ^ d.subsec_nanos());
         let mut app = App::new(seed);
         let saved = std::fs::read(&file).unwrap_or_default();
+        let mut animate = 1;
+        SystemParametersInfoW(0x1042, 0, (&raw mut animate).cast(), 0);
+        app.calm = animate == 0;
         app.load(&saved);
         let placed = saved
             .last_chunk::<{ size_of::<Placement>() }>()
@@ -668,8 +696,23 @@ pub fn run() {
             }
         }
         let mut msg: Msg = std::mem::zeroed();
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            DispatchMessageW(&msg);
+        loop {
+            // Asleep until something happens, unless something moves.
+            if !due() {
+                if GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+                    return;
+                }
+                DispatchMessageW(&msg);
+            }
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, 1) != 0 {
+                if msg.message == 0x0012 {
+                    return;
+                }
+                DispatchMessageW(&msg);
+            }
+            if due() {
+                frame(hwnd);
+            }
         }
     }
 }

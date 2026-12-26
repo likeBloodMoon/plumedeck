@@ -51,10 +51,29 @@ pub const PAPER_LINE: Color = 0x241C_1F26;
 pub const INK_HOVER: Color = 0xFF39_3E4A;
 pub const PAPER_HOVER: Color = 0x141C_1F26;
 
-// Motion, in milliseconds. Nothing moves unless a card does.
-pub const MOVE: u32 = 170;
-pub const QUICK: u32 = 90;
-pub const STAGGER: u32 = 26;
+// Motion, in milliseconds. Everything starts quickly and lands gently, and
+// nothing moves unless you moved it. With animations off in Windows, all of
+// it happens at once.
+/// A card's way; far ones take a little longer.
+pub const MOVE: u32 = 190;
+pub const DEAL: u32 = 260;
+/// Cards that go home by themselves at the end.
+pub const FINISH: u32 = 130;
+/// Between one card and the next.
+pub const STAGGER: u32 = 30;
+/// Small answers: a card lifts, a button lights up.
+pub const QUICK: u32 = 110;
+/// A square of Mines opens.
+pub const OPEN: u32 = 190;
+/// A tile is laid, and the next one after it; a pair meets and leaves.
+pub const LAY: u32 = 280;
+pub const LAY_GAP: u64 = 4;
+pub const LEAVE: u32 = 360;
+/// The start menu changes its picture.
+pub const SHOW: u32 = 300;
+/// A note comes up; the result comes in.
+pub const POP: u32 = 240;
+pub const SHEET_TIME: u32 = 380;
 pub const TOAST_TIME: u32 = 4500;
 pub const HINT_TIME: u32 = 2400;
 

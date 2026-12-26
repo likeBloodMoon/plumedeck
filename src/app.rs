@@ -46,6 +46,9 @@ enum Game {
     Tiles(Wall),
 }
 
+/// What [`App::wait`] answers while something moves: draw every frame.
+pub const FRAME: u32 = 0;
+
 /// Name, first mode and the names of its modes.
 pub const GAMES: [(&str, usize, &[&str]); 5] = [
     ("Solitaire", 0, &["Draw one", "Draw three"]),
@@ -101,6 +104,25 @@ struct Flight {
     start: u64,
     time: u32,
     drawn: Option<Rect>,
+    /// How far off the table it starts: a card let go comes down.
+    lift: f32,
+    /// What it showed before, when it turns over on the way.
+    was: Option<Card>,
+}
+
+/// A square of Mines that changes: what it showed, and when it starts.
+struct Turning {
+    cell: usize,
+    was: Square,
+    start: u64,
+}
+
+/// A matched tile on its way to the other one.
+struct Leaving {
+    tile: u8,
+    from: Rect,
+    to: (f32, f32),
+    start: u64,
 }
 
 struct Drag {
@@ -109,6 +131,7 @@ struct Drag {
     from: (f32, f32),
     to: (f32, f32),
     moved: bool,
+    start: u64,
 }
 
 struct Button {
@@ -142,6 +165,10 @@ pub struct App {
     pub h: f32,
     s: f32,
     now: u64,
+    /// The moment the picture shows; only [`App::tick`] moves it on.
+    shown: u64,
+    /// Windows is set to show no animations.
+    pub calm: bool,
     home: bool,
     mode: usize,
     last: [usize; 5],
@@ -153,19 +180,31 @@ pub struct App {
     /// The game that "New game" put aside, with the numbers from before.
     dropped: Option<(Vec<u8>, Stat)>,
     active: u32,
+    played: bool,
     seen: u64,
     seed: u32,
     flights: Vec<Flight>,
     drag: Option<Drag>,
+    /// The card just let go.
+    held: Option<Card>,
     picked: Option<(usize, usize)>,
     chosen: Option<usize>,
     hint: Vec<Rect>,
     hint_end: u64,
     toast: Option<(&'static str, u64)>,
+    toast_at: u64,
     hover: Option<Act>,
     pressed: Option<Act>,
     focus: Option<Act>,
     party: Option<u64>,
+    turning: Vec<Turning>,
+    leaving: Vec<Leaving>,
+    /// Since when a tile is chosen, the wall is laid, the start menu shows
+    /// this picture (and before it which one), the mouse is on a button.
+    chosen_at: u64,
+    laid_at: Option<u64>,
+    front_at: Option<(u64, usize)>,
+    hover_at: u64,
     damage: Vec<Rect>,
     /// The game whose picture the start menu shows.
     front: usize,
@@ -191,6 +230,8 @@ impl App {
             h: 1.0,
             s: 1.0,
             now: 0,
+            shown: 0,
+            calm: false,
             home: true,
             mode: 0,
             last: [0, 2, 5, 6, 9],
@@ -201,19 +242,28 @@ impl App {
             saves: Default::default(),
             dropped: None,
             active: 0,
+            played: false,
             seen: 0,
             seed,
             flights: Vec::new(),
             drag: None,
+            held: None,
             picked: None,
             chosen: None,
             hint: Vec::new(),
             hint_end: 0,
             toast: None,
+            toast_at: 0,
             hover: None,
             pressed: None,
             focus: None,
             party: None,
+            turning: Vec::new(),
+            leaving: Vec::new(),
+            chosen_at: 0,
+            laid_at: None,
+            front_at: None,
+            hover_at: 0,
             damage: Vec::new(),
             front: 0,
             maximised: false,
@@ -225,6 +275,10 @@ impl App {
     pub fn resize(&mut self, w: i32, h: i32, scale: f32) {
         (self.w, self.h, self.s) = (w.max(1) as f32, h.max(1) as f32, scale);
         self.flights.clear();
+        self.turning.clear();
+        self.leaving.clear();
+        self.laid_at = None;
+        self.front_at = None;
         self.drag = None;
         self.clear_hint();
         self.all();
@@ -252,6 +306,14 @@ impl App {
             out.push(r);
         }
         out
+    }
+    /// Whether anything waits to be drawn.
+    pub fn dirty(&self) -> bool {
+        !self.damage.is_empty()
+    }
+    /// Whether anything was played since the last call.
+    pub fn changed(&mut self) -> bool {
+        std::mem::take(&mut self.played)
     }
     fn all(&mut self) {
         self.damage.clear();
@@ -393,6 +455,10 @@ impl App {
         self.toast = None;
         self.hover = None;
         self.party = None;
+        self.turning.clear();
+        self.leaving.clear();
+        self.laid_at = None;
+        self.front_at = None;
         self.done = false;
     }
 
@@ -418,20 +484,29 @@ impl App {
             let mut order: Vec<Slot> = slots.into_iter().filter(|s| t.role(s.pile) == Role::Column).collect();
             order.sort_by_key(|s| s.at);
             let now = self.now;
-            self.flights = order
-                .iter()
-                .enumerate()
-                .map(|(i, s)| Flight {
-                    pile: s.pile,
-                    at: s.at,
-                    card: s.card,
-                    from: deck,
-                    to: s.rect,
-                    start: now + i as u64 * 11,
-                    time: MOVE,
-                    drawn: None,
-                })
-                .collect();
+            if !self.calm {
+                let gap = if order.len() > 40 { 12 } else { 22 };
+                let turns = !matches!(t.kind, Kind::FreeCell);
+                self.flights = order
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| Flight {
+                        pile: s.pile,
+                        at: s.at,
+                        card: s.card,
+                        from: deck,
+                        to: s.rect,
+                        start: now + i as u64 * gap,
+                        time: DEAL,
+                        drawn: None,
+                        lift: 0.0,
+                        // The last card of a column turns up as it lands.
+                        was: (turns && s.card & UP != 0).then_some(s.card & !UP),
+                    })
+                    .collect();
+            }
+        } else if matches!(self.game, Game::Tiles(_)) && !self.calm {
+            self.laid_at = Some(self.now);
         }
     }
 
@@ -541,6 +616,7 @@ impl App {
     fn say(&mut self, text: &'static str) {
         self.touch(self.toast_rect());
         self.toast = Some((text, self.now + TOAST_TIME as u64));
+        self.toast_at = self.now;
     }
     fn toast_rect(&self) -> Rect {
         let h = (CONTROL + S6 * 2.0) * self.s;
@@ -568,7 +644,7 @@ impl App {
             s.won += 1;
             s.streak += 1;
             s.best = if s.best == 0 { secs } else { s.best.min(secs) };
-            self.party = Some(self.now);
+            self.party = (!self.calm).then_some(self.now);
         } else {
             s.streak = 0;
             self.say("That was a mine. Press N for a new field.");
@@ -582,6 +658,7 @@ impl App {
     /// Counts the time played; long pauses don't count.
     fn count(&mut self, now: u64) {
         self.now = now;
+        self.played = true;
         if !self.home && !self.done && self.seen != 0 {
             self.active = self.active.saturating_add(now.saturating_sub(self.seen).min(45_000) as u32);
         }
@@ -590,17 +667,62 @@ impl App {
 
     /// When to call [`App::tick`] next, in milliseconds. `None`: not at all.
     pub fn wait(&self) -> Option<u32> {
-        if !self.flights.is_empty() || self.party.is_some() || self.finishing().is_some() {
-            return Some(15);
+        if self.moving() || self.party.is_some() || self.finishing().is_some() {
+            return Some(FRAME);
         }
         let mut next: Option<u64> = None;
         if let Some((_, end)) = self.toast {
-            next = Some(end);
+            next = Some(end.saturating_sub(QUICK as u64));
         }
         if !self.hint.is_empty() {
             next = Some(next.map_or(self.hint_end, |n| n.min(self.hint_end)));
         }
         next.map(|n| n.saturating_sub(self.now).max(10) as u32)
+    }
+
+    /// How far along something is that began at `start`, 0 to 1.
+    fn along(&self, start: u64, time: u32) -> f32 {
+        if self.calm {
+            return 1.0;
+        }
+        (self.shown.saturating_sub(start) as f32 / time as f32).min(1.0)
+    }
+
+    /// Whether anything but the feathers is on its way.
+    fn moving(&self) -> bool {
+        let on = |start: u64, time: u32| !self.calm && self.shown < start + time as u64;
+        let toast = |(_, end): (&str, u64)| on(self.toast_at, POP) || !self.calm && self.now + QUICK as u64 >= end;
+        !self.flights.is_empty()
+            || !self.turning.is_empty()
+            || !self.leaving.is_empty()
+            || self.laid_at.is_some()
+            || self.front_at.is_some()
+            || self.toast.is_some_and(toast)
+            || self.drag.as_ref().is_some_and(|d| d.moved && on(d.start, QUICK))
+            || self.chosen.is_some() && on(self.chosen_at, QUICK)
+            || self.hover.is_some() && on(self.hover_at, QUICK)
+    }
+
+    /// Everything that moves is drawn again where it was and where it is.
+    fn touch_moving(&mut self) {
+        if self.drag.as_ref().is_some_and(|d| d.moved) {
+            self.touch_drag();
+        }
+        if let Some(i) = self.chosen {
+            self.touch(self.tile_rect(i).grow(self.tile_rect(i).w * 0.5));
+        }
+        if let Some(a) = self.hover {
+            self.touch_act(a);
+        }
+        if self.toast.is_some() {
+            self.touch(self.toast_rect());
+        }
+        if self.laid_at.is_some() || self.front_at.is_some() {
+            self.all();
+        }
+        let mut more: Vec<Rect> = self.leaving.iter().map(Leaving::area).collect();
+        more.extend(self.turning.iter().map(|t| self.cell_rect(t.cell).grow(10.0 * self.s)));
+        more.into_iter().for_each(|r| self.touch(r));
     }
 
     fn finishing(&self) -> Option<Move> {
@@ -612,6 +734,19 @@ impl App {
 
     pub fn tick(&mut self, now: u64) {
         self.now = now;
+        let busy = self.moving();
+        self.shown = now;
+        if busy {
+            self.touch_moving();
+            let past = |start: u64, time: u32| now >= start + time as u64;
+            self.turning.retain(|t| !past(t.start, OPEN));
+            self.leaving.retain(|l| !past(l.start, LEAVE));
+            self.laid_at = self.laid_at.filter(|t| !past(*t, LAY + 144 * LAY_GAP as u32));
+            self.front_at = self.front_at.filter(|(t, _)| !past(*t, SHOW));
+        }
+        if self.party.is_some_and(|p| self.won() && now < p + SHEET_TIME as u64 + 200) {
+            self.touch(self.sheet().grow(80.0 * self.s));
+        }
         let mut flights = std::mem::take(&mut self.flights);
         for f in &mut flights {
             if let Some(r) = f.drawn.take() {
@@ -633,7 +768,7 @@ impl App {
                 t.play(m);
             }
             self.fly(before, 0);
-            self.flights.iter_mut().for_each(|f| f.time = QUICK);
+            self.flights.iter_mut().for_each(|f| f.time = f.time.min(FINISH));
             self.check();
         }
         if self.toast.is_some_and(|(_, end)| now >= end) {
@@ -779,6 +914,7 @@ impl App {
 
     /// Sends every card that is no longer where it was on its way.
     fn fly(&mut self, before: Vec<Slot>, stagger: u32) {
+        let held = self.held.take();
         // Some of what is in the air now may not land any more.
         for r in self
             .flights
@@ -805,26 +941,32 @@ impl App {
                 old[n] = free.iter_mut().rev().find(|b| b.as_ref().is_some_and(same)).and_then(|b| b.take());
             }
             let Some(b) = old[n] else { continue };
-            if b.card != a.card {
-                self.touch_card(a.rect);
-            }
-            if b.rect == a.rect {
+            let was = (b.card != a.card).then_some(b.card);
+            if b.rect == a.rect && was.is_none() {
                 continue;
             }
             self.touch_card(b.rect);
             self.touch_card(a.rect);
             self.flights.retain(|f| (f.pile, f.at) != (a.pile, a.at));
+            if self.calm {
+                continue;
+            }
+            let far = (a.rect.x - b.rect.x).hypot(a.rect.y - b.rect.y) / self.s;
+            // A card that is uncovered turns when the one on it has left.
+            let wait = if far == 0.0 { 70 } else { order * stagger };
             self.flights.push(Flight {
                 pile: a.pile,
                 at: a.at,
                 card: a.card,
                 from: b.rect,
                 to: a.rect,
-                start: self.now + (order * stagger) as u64,
-                time: MOVE,
+                start: self.now + wait as u64,
+                time: MOVE + (far * 0.09) as u32,
                 drawn: Some(b.rect),
+                lift: if held.is_some_and(|h| h & !UP == a.card & !UP) { 1.0 } else { 0.0 },
+                was,
             });
-            order += 1;
+            order += (far > 0.0) as u32;
         }
         self.flights
             .retain(|f| after.iter().any(|a| (a.pile, a.at, a.card) == (f.pile, f.at, f.card)));
@@ -883,9 +1025,10 @@ impl App {
         let Some(d) = &self.drag else { return };
         let (from, at) = (d.pile, d.at);
         let slots = self.slots();
-        let Some(card) = slots.iter().find(|s| s.pile == from && s.at == at) else {
+        let Some(card) = slots.iter().find(|s| s.pile == from && s.at == at).copied() else {
             return;
         };
+        self.held = Some(card.card);
         let Game::Cards(t) = &self.game else { return };
         let best = (0..t.piles.len())
             .filter(|to| t.can_drop(Move { from, at, to: *to }))
@@ -921,17 +1064,45 @@ impl App {
         Rect::new(x + (i % f.w) as f32 * k, y + (i / f.w) as f32 * k, k, k)
     }
 
+    /// What a square shows.
+    fn square(&self, f: &Field, i: usize) -> Square {
+        let over = f.over();
+        match (f.open(i), f.flag(i), f.mine(i)) {
+            (true, _, true) => Square::Mine { hit: f.hit == Some(i) },
+            (true, ..) => Square::Open(f.count(i)),
+            (_, true, false) if over => Square::Wrong,
+            (_, true, _) => Square::Flag,
+            (_, _, true) if over && f.hit.is_some() => Square::Mine { hit: false },
+            _ => Square::Shut,
+        }
+    }
+
     fn step(&mut self, i: usize, flag: bool) {
+        let Game::Mines(f) = &self.game else { return };
+        let old: Vec<Square> = (0..f.w * f.h).map(|i| self.square(f, i)).collect();
         let Game::Mines(f) = &mut self.game else { return };
-        let old: Vec<(bool, bool)> = (0..f.w * f.h).map(|i| (f.open(i), f.flag(i))).collect();
         if flag {
             f.mark(i);
         } else {
             f.step(i);
         }
-        let new: Vec<usize> = (0..old.len()).filter(|i| old[*i] != (f.open(*i), f.flag(*i))).collect();
-        for i in new {
-            self.touch(self.cell_rect(i).grow(2.0));
+        let Game::Mines(f) = &self.game else { return };
+        let w = f.w;
+        let pace = if f.hit.is_some() { 34.0 } else { 17.0 };
+        let new: Vec<usize> = (0..old.len()).filter(|n| old[*n] != self.square(f, *n)).collect();
+        for n in new {
+            self.touch(self.cell_rect(n).grow(2.0));
+            if self.calm {
+                continue;
+            }
+            // Outwards from where it was pressed, like a ring in water.
+            let far = ((n % w) as f32 - (i % w) as f32).hypot((n / w) as f32 - (i / w) as f32);
+            self.turning.retain(|t| t.cell != n);
+            self.turning.push(Turning {
+                cell: n,
+                was: old[n],
+                start: self.now + (far * pace).min(700.0) as u64,
+            });
         }
         self.check();
     }
@@ -961,6 +1132,13 @@ impl App {
         )
     }
 
+    /// The chosen tile stands a little higher; `k` 0 to 1 is how much.
+    fn raised(&self, i: usize, k: f32) -> Rect {
+        let r = self.tile_rect(i);
+        let by = (r.w * 0.09 * k).round();
+        Rect::new(r.x + by, r.y - by, r.w, r.h)
+    }
+
     /// Tiles from the lowest to the topmost; the left ones last, so that
     /// their faces hide their neighbours' sides.
     fn tile_order(&self) -> Vec<usize> {
@@ -977,18 +1155,39 @@ impl App {
         if !w.free(i) {
             return;
         }
+        let tiles = w.tiles.clone();
+        let free: Vec<bool> = (0..144).map(|n| w.free(n)).collect();
         match old {
             Some(o) if o == i => self.chosen = None,
             Some(o) if w.take(o, i) => {
+                let new: Vec<usize> = (0..144).filter(|n| free[*n] != w.free(*n)).collect();
                 self.chosen = None;
                 self.dropped = None;
-                // What becomes free brightens, anywhere near.
-                self.all();
+                // What becomes free brightens.
+                for n in new {
+                    self.touch(self.tile_rect(n).grow(self.tile_rect(n).w * 0.3));
+                }
+                let (a, b) = (self.raised(o, 1.0), self.tile_rect(i));
+                let mid = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+                let side = if a.x > b.x { 0.5 } else { -0.5 };
+                for (n, from, side) in [(o, a, side), (i, b, -side)] {
+                    if !self.calm {
+                        self.leaving.push(Leaving {
+                            tile: tiles[n],
+                            from,
+                            to: (mid.0 + side * from.w, mid.1),
+                            start: self.now,
+                        });
+                    }
+                }
             }
-            _ => self.chosen = Some(i),
+            _ => {
+                self.chosen = Some(i);
+                self.chosen_at = self.now;
+            }
         }
         for t in [Some(i), old].into_iter().flatten() {
-            self.touch(self.tile_rect(t).grow(16.0 * self.s));
+            self.touch(self.tile_rect(t).grow(self.tile_rect(t).w * 0.5));
         }
         let stuck = matches!(&self.game, Game::Tiles(w) if !w.won() && w.hint().is_none());
         if stuck {
@@ -1003,6 +1202,7 @@ impl App {
             return;
         }
         let ok = w.shuffle();
+        self.laid_at = (ok && !self.calm).then_some(self.now);
         self.chosen = None;
         self.clear_hint();
         self.all();
@@ -1068,6 +1268,7 @@ impl App {
                         from: (x, y),
                         to: (x, y),
                         moved: false,
+                        start: 0,
                     });
                 }
                 _ => {}
@@ -1086,7 +1287,9 @@ impl App {
         }
     }
 
-    pub fn mouse_move(&mut self, x: f32, y: f32) {
+    pub fn mouse_move(&mut self, x: f32, y: f32, now: u64) {
+        // Not counted as play: the mouse may only pass by.
+        self.now = now;
         if self.drag.is_some() {
             let moving = self.drag.as_ref().is_some_and(|d| d.moved);
             let far = self
@@ -1099,6 +1302,9 @@ impl App {
             self.clear_hint();
             self.touch_drag();
             if let Some(d) = &mut self.drag {
+                if !d.moved {
+                    d.start = self.now;
+                }
                 d.moved = true;
                 d.to = (x, y);
             }
@@ -1108,14 +1314,21 @@ impl App {
         let over = self.button_at(x, y);
         if let (Some(Act::Open(g)), true) = (over, over != self.hover) {
             // The picture stays when the mouse goes on.
-            self.front = g;
-            self.all();
+            self.show_front(g);
         }
         if over != self.hover {
             for a in [self.hover, over].into_iter().flatten() {
                 self.touch_act(a);
             }
             self.hover = over;
+            self.hover_at = self.now;
+        }
+    }
+    fn show_front(&mut self, g: usize) {
+        if self.front != g {
+            self.front_at = (!self.calm).then_some((self.now, self.front));
+            self.front = g;
+            self.all();
         }
     }
     fn touch_drag(&mut self) {
@@ -1328,8 +1541,7 @@ impl App {
             self.touch_act(a);
         }
         if let Some(Act::Open(g)) = to {
-            self.front = g;
-            self.all();
+            self.show_front(g);
         }
         self.focus = to;
     }
@@ -1461,8 +1673,24 @@ impl App {
                 Game::Cards(t) => self.draw_cards(c, t),
                 Game::Mines(f) => self.draw_mines(c, f),
                 Game::Tiles(w) => {
-                    for i in self.tile_order() {
-                        art::tile(c, self.tile_rect(i), w.tiles[i], w.free(i), self.chosen == Some(i));
+                    for (n, i) in self.tile_order().into_iter().enumerate() {
+                        let mut r = self.tile_rect(i);
+                        let mut fade = 1.0;
+                        if self.chosen == Some(i) {
+                            r = self.raised(i, soft(self.along(self.chosen_at, QUICK)));
+                        }
+                        if let Some(start) = self.laid_at {
+                            // Laid from the bottom layer up.
+                            let k = self.along(start + n as u64 * LAY_GAP, LAY);
+                            fade = (k * 2.0).min(1.0);
+                            r.y -= ((1.0 - soft(k)) * 26.0 * self.s).round();
+                        }
+                        art::tile(c, r, w.tiles[i], w.free(i), self.chosen == Some(i), fade);
+                    }
+                    for l in &self.leaving {
+                        let k = self.along(l.start, LEAVE);
+                        let fade = 1.0 - ((k - 0.55) / 0.45).max(0.0);
+                        art::tile(c, l.place(k), l.tile, true, false, fade);
                     }
                 }
                 Game::None => {}
@@ -1472,7 +1700,7 @@ impl App {
             }
         }
         if let (Some(start), true) = (self.party, self.won()) {
-            let t = self.now.saturating_sub(start) as f32 / 1000.0;
+            let t = self.shown.saturating_sub(start) as f32 / 1000.0;
             for i in 0..FEATHERS {
                 let (x, y, k, a) = self.feather_at(i, t);
                 if c.hides(Rect::new(x - 38.0 * k, y - 38.0 * k, 76.0 * k, 76.0 * k)) {
@@ -1483,12 +1711,39 @@ impl App {
             }
         }
         if self.won() {
-            self.draw_sheet(c);
+            let k = self.party.map_or(1.0, |start| self.along(start, SHEET_TIME));
+            if k < 1.0 {
+                let m = (40.0 * self.s).ceil();
+                let r = self.sheet().grow(m);
+                if !c.hides(r.grow(m)) {
+                    let i = c.stamp(art::PICTURE + 100 + self.active, r.w as i32, r.h as i32, |c| {
+                        self.draw_sheet(
+                            c,
+                            Rect {
+                                x: m,
+                                y: m,
+                                ..self.sheet()
+                            },
+                        );
+                    });
+                    let size = 0.92 + 0.08 * soft(k);
+                    let (w, h) = (r.w * size, r.h * size);
+                    let y = r.y + (r.h - h) / 2.0 + (1.0 - soft(k)) * 24.0 * self.s;
+                    c.put_in(i, Rect::new(r.x + (r.w - w) / 2.0, y, w, h), (k * 1.6).min(1.0));
+                }
+            } else {
+                self.draw_sheet(c, self.sheet());
+            }
         }
-        if let Some((text, _)) = self.toast {
+        if let Some((text, end)) = self.toast {
             let s = self.s;
             let w = width(BODY.0, BODY.1 * s, text) + 2.0 * S6 * s;
-            let r = Rect::new(((self.w - w) / 2.0).floor(), self.h - (CONTROL + S6) * s, w, CONTROL * s);
+            // Up from below the edge, and down again.
+            let left = end.saturating_sub(self.shown) as f32 / QUICK as f32;
+            let gone = if self.calm { 0.0 } else { (1.0 - left).max(0.0) };
+            let away = (1.0 - soft(self.along(self.toast_at, POP))).max(gone * gone);
+            let y = self.h - (CONTROL + S6) * s + (CONTROL + S6 * 2.0) * s * away;
+            let r = Rect::new(((self.w - w) / 2.0).floor(), y.round(), w, CONTROL * s);
             c.shadow(r, R_PAPER * s, 14.0 * s, 4.0 * s, 0.4);
             c.round(r, R_PAPER * s, PAPER);
             self.line(c, BODY, r, 0.5, text, ON_PAPER);
@@ -1536,8 +1791,11 @@ impl App {
             }
             return self.line(c, LABEL, b.rect, 0.5, b.label, text);
         }
-        if over || down {
-            c.round(b.rect, 0.0, if down { PRESS } else { HOVER });
+        if down {
+            c.round(b.rect, 0.0, PRESS);
+        } else if over {
+            let k = self.along(self.hover_at, QUICK);
+            c.round(b.rect, 0.0, alpha(HOVER, ((HOVER >> 24) as f32 * k) as u8));
         }
         if b.act == Act::Home {
             let (x, y) = b.rect.mid();
@@ -1667,33 +1925,48 @@ impl App {
             }
         }
         for f in &self.flights {
-            if self.now >= f.start {
-                art::card(c, f.place(self.now), f.card, 0.45);
+            if self.shown >= f.start {
+                f.draw(c, self.shown);
+            } else if f.from == f.to {
+                art::card(c, f.from, f.was.unwrap_or(f.card), 0.0);
             }
         }
+        let lift = self.drag.as_ref().map_or(0.0, |d| soft(self.along(d.start, QUICK)));
         for s in slots.iter().filter(|s| dragged(s)) {
-            art::card(c, s.rect, s.card, 1.0);
+            art::card(c, s.rect, s.card, lift);
         }
     }
 
     fn draw_mines(&self, c: &mut Canvas, f: &Field) {
-        let over = f.over();
         for i in 0..f.w * f.h {
-            let s = match (f.open(i), f.flag(i), f.mine(i)) {
-                (true, _, true) => Square::Mine { hit: f.hit == Some(i) },
-                (true, ..) => Square::Open(f.count(i)),
-                (_, true, false) if over => Square::Wrong,
-                (_, true, _) => Square::Flag,
-                (_, _, true) if over && f.hit.is_some() => Square::Mine { hit: false },
-                _ => Square::Shut,
+            let r = self.cell_rect(i);
+            if c.hides(r.grow(10.0 * self.s)) {
+                continue;
+            }
+            let is = self.square(f, i);
+            let Some(t) = self.turning.iter().find(|t| t.cell == i) else {
+                art::square(c, r, is, 1.0, 1.0);
+                continue;
             };
-            art::square(c, self.cell_rect(i), s);
+            let k = self.along(t.start, OPEN);
+            match (t.was, is) {
+                _ if k == 0.0 => art::square(c, r, t.was, 1.0, 1.0),
+                // A flag is stuck in or pulled out: the square gives a little.
+                (Square::Shut, Square::Flag) | (Square::Flag, Square::Shut) => {
+                    art::square(c, r, is, 1.0 + 0.12 * (k * std::f32::consts::PI).sin(), 1.0);
+                }
+                // A lid that shrinks away from what is under it.
+                _ => {
+                    art::square(c, r, is, 1.0, 1.0);
+                    art::square(c, r, t.was, 1.0 - 0.45 * k * k, 1.0 - k * k);
+                }
+            }
         }
     }
 
-    fn draw_sheet(&self, c: &mut Canvas) {
+    /// The result, with its corner at `r`: it is also drawn on its way in.
+    fn draw_sheet(&self, c: &mut Canvas, r: Rect) {
         let s = self.s;
-        let r = self.sheet();
         if c.hides(r.grow(40.0 * s)) {
             return;
         }
@@ -1732,7 +2005,10 @@ impl App {
             self.line(c, BODY, row, 0.0, label, ON_PAPER2);
             self.line(c, BODY, row, 1.0, value, ON_PAPER);
         }
-        for b in self.buttons() {
+        let home = self.sheet();
+        for mut b in self.buttons() {
+            b.rect.x += r.x - home.x;
+            b.rect.y += r.y - home.y;
             self.draw_button(c, &b);
         }
     }
@@ -1742,6 +2018,7 @@ impl App {
         let first = self.row(0);
         let head = Rect::new(first.x, first.y - TITLE_ROOM * s, self.w, 64.0 * s);
         self.line(c, DISPLAY, head, 0.0, "Plumedeck", TEXT);
+        let k = self.front_at.map_or(1.0, |(start, _)| self.along(start, SHOW));
         for (g, (name, ..)) in GAMES.iter().enumerate() {
             let r = self.row(g);
             if c.hides(r.grow(40.0 * s)) {
@@ -1749,13 +2026,13 @@ impl App {
             }
             c.round(Rect::new(r.x, r.y, r.w, s.max(1.0)), 0.0, LINE);
             let here = self.front == g;
-            let mut at = r;
-            if here {
-                let q = Place::at(r.x + 13.0 * s, r.mid().1, 0.42 * s).turn(1.25);
-                art::feather(c, q, MARK, mix(MARK, 0xFF00_0000, 0.35));
-                at.x += 38.0 * s;
-                at.w -= 38.0 * s;
-            }
+            let by = match self.front_at {
+                _ if here => soft(k),
+                Some((_, last)) if last == g => 1.0 - soft(k),
+                _ => 0.0,
+            } * 38.0
+                * s;
+            let at = Rect::new(r.x + by, r.y, r.w - by, r.h);
             self.line(c, NAME, at, 0.0, name, if here { TEXT } else { TEXT2 });
             let modes = GAMES[g].1..GAMES[g].1 + GAMES[g].2.len();
             let won: u32 = modes.map(|m| self.stats[m].won).sum();
@@ -1768,6 +2045,12 @@ impl App {
             };
             self.line(c, LABEL, at, 1.0, &text, TEXT2);
         }
+        // The feather glides from one name to the other.
+        let y = |g: usize| self.row(g).mid().1;
+        let from = y(self.front_at.map_or(self.front, |(_, last)| last));
+        let q = Place::at(first.x + 13.0 * s, from + (y(self.front) - from) * soft(k), 0.42 * s);
+        let sway = 0.5 * (k * std::f32::consts::PI).sin();
+        art::feather(c, q.turn(1.25 - sway), MARK, mix(MARK, 0xFF00_0000, 0.35));
         for b in self.buttons() {
             if let Act::Color(i) = b.act {
                 let r = b.rect;
@@ -1779,7 +2062,23 @@ impl App {
         }
         let x = first.x + first.w + S8 * s;
         let area = Rect::new(x, BAR * s, self.w - x - S6 * s, self.h - (BAR + S6) * s);
-        still_life(c, self.front, area);
+        let area = Rect::new(area.x.floor(), area.y.floor(), area.w.floor(), area.h.floor());
+        let picture = |c: &mut Canvas, g: usize, by: f32, fade: f32| {
+            if c.hides(area.grow(60.0 * s)) {
+                return;
+            }
+            let i = c.scene(art::PICTURE + (self.color * 8 + g) as u32, area.w as i32, area.h as i32, |c| {
+                c.cloth(TABLES[self.color].0);
+                still_life(c, g, Rect { x: 0.0, y: 0.0, ..area });
+            });
+            c.put(i, (area.x + by).round() as i32, area.y as i32, fade);
+        };
+        let old = c.clip(area);
+        if let Some((_, last)) = self.front_at {
+            picture(c, last, -46.0 * s * k, 1.0 - k);
+        }
+        picture(c, self.front, 46.0 * s * (1.0 - soft(k)), k);
+        c.unclip(old);
         let foot = Rect::new(0.0, self.h - (SWATCH + S8) * s, self.w - S6 * s, SWATCH * s);
         self.line(c, LABEL, foot, 1.0, concat!("Version ", env!("CARGO_PKG_VERSION")), TEXT2);
     }
@@ -1804,18 +2103,44 @@ fn clock(secs: u32) -> String {
     m.to_string() + pad + &s.to_string()
 }
 
+/// Quick away, gentle down.
+fn soft(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
 impl Flight {
+    fn at(&self, now: u64) -> f32 {
+        (now.saturating_sub(self.start) as f32 / self.time as f32).min(1.0)
+    }
     fn place(&self, now: u64) -> Rect {
-        let t = (now.saturating_sub(self.start) as f32 / self.time as f32).min(1.0);
-        // Quick away, gentle down.
-        let e = 1.0 - (1.0 - t).powi(3);
-        let at = |a: f32, b: f32| a + (b - a) * e;
-        Rect::new(
-            at(self.from.x, self.to.x).round(),
-            at(self.from.y, self.to.y).round(),
-            self.to.w,
-            self.to.h,
-        )
+        let e = soft(self.at(now));
+        let at = |a: f32, b: f32| (a + (b - a) * e).round();
+        Rect::new(at(self.from.x, self.to.x), at(self.from.y, self.to.y), self.to.w, self.to.h)
+    }
+    fn draw(&self, c: &mut Canvas, now: u64) {
+        use std::f32::consts::PI;
+        let t = self.at(now);
+        // Up over the others, and down on its place.
+        let lift = (0.75 * (t * PI).sin()).max(self.lift * (1.0 - t));
+        match self.was {
+            Some(was) => {
+                let open = (t * PI).cos().abs().max(0.02);
+                art::turned_card(c, self.place(now), if t < 0.5 { was } else { self.card }, lift, open);
+            }
+            None => art::card(c, self.place(now), self.card, lift),
+        }
+    }
+}
+
+impl Leaving {
+    fn place(&self, k: f32) -> Rect {
+        let e = soft((k / 0.7).min(1.0));
+        let at = |a: f32, b: f32| (a + (b - a) * e).round();
+        Rect::new(at(self.from.x, self.to.0), at(self.from.y, self.to.1), self.from.w, self.from.h)
+    }
+    fn area(&self) -> Rect {
+        let to = Rect::new(self.to.0, self.to.1, self.from.w, self.from.h);
+        self.from.union(&to).grow(self.from.w * 0.4)
     }
 }
 
@@ -1825,7 +2150,8 @@ fn still_life(c: &mut Canvas, g: usize, r: Rect) {
         return;
     }
     let (x, y) = r.mid();
-    let size = r.w.min(r.h * 0.95) * 0.97;
+    // Each fills its place without touching the edge.
+    let size = (r.w * [0.88, 0.9, 0.96, 0.96, 0.96][g]).min(r.h * [0.92, 0.8, 0.92, 0.92, 0.92][g]);
     let card = |suit: u8, rank: u8| (suit * 13 + rank) | UP;
     // A card turned by `a`, with a shadow that leans the same way.
     let lay = |c: &mut Canvas, cx: f32, cy: f32, a: f32, w: f32, what: Card| {
@@ -1885,7 +2211,7 @@ fn still_life(c: &mut Canvas, g: usize, r: Rect) {
                         b'.' => Square::Open(0),
                         n => Square::Open((n - b'0') as usize),
                     };
-                    art::square(c, Rect::new(left + col as f32 * q, top + row as f32 * q, q, q), what);
+                    art::square(c, Rect::new(left + col as f32 * q, top + row as f32 * q, q, q), what, 1.0, 1.0);
                 }
             }
         }
@@ -1897,7 +2223,7 @@ fn still_life(c: &mut Canvas, g: usize, r: Rect) {
             for (i, t) in low.into_iter().enumerate() {
                 let (col, row) = (3 - i % 4, i / 4);
                 let at = Rect::new((x + (col as f32 - 2.0) * w).round(), (y + (row as f32 - 1.5) * h).round(), w, h);
-                art::tile(c, at, t, true, false);
+                art::tile(c, at, t, true, false, 1.0);
             }
             for (i, t) in [18u8, 9, 32, 33].into_iter().enumerate() {
                 let (col, row) = (1 - i % 2, i / 2);
@@ -1907,7 +2233,7 @@ fn still_life(c: &mut Canvas, g: usize, r: Rect) {
                     w,
                     h,
                 );
-                art::tile(c, at, t, true, false);
+                art::tile(c, at, t, true, false, 1.0);
             }
         }
     }
@@ -1931,7 +2257,7 @@ mod tests {
     fn settle(a: &mut App, now: &mut u64) {
         for _ in 0..4000 {
             match a.wait() {
-                Some(15) => *now += 15,
+                Some(FRAME) => *now += 15,
                 _ => return,
             }
             a.tick(*now);
@@ -1965,7 +2291,7 @@ mod tests {
                         4 | 5 => {
                             a.mouse_down(x, y, now);
                             for _ in 0..3 {
-                                a.mouse_move(rng.below(620) as f32, rng.below(420) as f32);
+                                a.mouse_move(rng.below(620) as f32, rng.below(420) as f32, now);
                             }
                             a.mouse_up(rng.below(620) as f32, rng.below(420) as f32, now + 9);
                         }
@@ -1975,7 +2301,7 @@ mod tests {
                         9 => a.key([Key::Left, Key::Right, Key::Up, Key::Down][rng.below(4)], now),
                         10 => a.key([Key::Enter, Key::Space, Key::Tab][rng.below(3)], now),
                         _ if n % 7 == 0 => a.new_game(),
-                        _ => a.mouse_move(x, rng.below(420) as f32),
+                        _ => a.mouse_move(x, rng.below(420) as f32, now),
                     }
                     if a.home {
                         a.enter(GAMES[g].1 + m);
@@ -2061,7 +2387,7 @@ mod tests {
         let cell = a.base(0).mid();
         for (to, moved) in [((x, a.h - 2.0), false), (cell, true)] {
             a.mouse_down(x, y, now);
-            a.mouse_move(to.0, to.1);
+            a.mouse_move(to.0, to.1, now);
             a.mouse_up(to.0, to.1, now + 50);
             settle(&mut a, &mut now);
             let Game::Cards(t) = &a.game else { panic!() };
@@ -2142,6 +2468,179 @@ mod tests {
         assert_eq!(a.part_at(500.0, 200.0), Part::Inside);
         for (x, p) in [(870.0, Part::Min), (930.0, Part::Max), (999.0, Part::Close)] {
             assert_eq!(a.part_at(x, 0.0), p);
+        }
+    }
+
+    /// Every animation as numbered pictures, 30 a second: PLUME_FILM=dir.
+    #[test]
+    fn film() {
+        let Ok(dir) = std::env::var("PLUME_FILM") else { return };
+        let mut n = 0;
+        let mut now = 1000;
+        let mut a = app(1000, 680);
+        let mut run = |a: &mut App, now: &mut u64, ms: u64| {
+            for _ in 0..ms / 33 {
+                *now += 33;
+                a.tick(*now);
+                crate::art::tests::write(&picture(a), &format!("{dir}/{n:04}.ppm"));
+                n += 1;
+            }
+        };
+        a.tick(now);
+        run(&mut a, &mut now, 400);
+        for g in [1, 4] {
+            a.now = now;
+            a.show_front(g);
+            run(&mut a, &mut now, 700);
+        }
+        a.now = now;
+        a.enter(0);
+        run(&mut a, &mut now, 1100);
+        for _ in 0..12 {
+            a.now = now;
+            let next = match &a.game {
+                Game::Cards(t) => t.hint(),
+                _ => Hint::Nothing,
+            };
+            match next {
+                Hint::Move(m) => {
+                    a.play(m);
+                }
+                Hint::Deal => a.deal_more(),
+                _ => {}
+            }
+            run(&mut a, &mut now, 430);
+        }
+        a.now = now;
+        a.enter(7);
+        run(&mut a, &mut now, 200);
+        a.now = now;
+        a.step(120, false);
+        run(&mut a, &mut now, 900);
+        let Game::Mines(f) = &a.game else { panic!() };
+        let mine = (0..256).find(|i| f.mine(*i)).unwrap();
+        a.now = now;
+        a.step(mine, false);
+        run(&mut a, &mut now, 1300);
+        a.now = now;
+        a.enter(9);
+        run(&mut a, &mut now, 1100);
+        for _ in 0..4 {
+            let Game::Tiles(w) = &a.game else { panic!() };
+            let (p, q) = w.hint().unwrap();
+            a.now = now;
+            a.choose(p);
+            run(&mut a, &mut now, 240);
+            a.now = now;
+            a.choose(q);
+            run(&mut a, &mut now, 460);
+        }
+        a.now = now;
+        a.enter(0);
+        run(&mut a, &mut now, 900);
+        a.done = true;
+        a.active = 192_000;
+        a.stats[0] = Stat {
+            played: 9,
+            won: 6,
+            streak: 3,
+            best: 171,
+        };
+        a.party = Some(now);
+        run(&mut a, &mut now, 2600);
+    }
+
+    /// How long the frames of real play take: PLUME_BENCH=1 cargo test
+    /// --release bench -- --nocapture
+    #[test]
+    fn bench() {
+        if std::env::var_os("PLUME_BENCH").is_none() {
+            return;
+        }
+        for (w, h, scale) in [(1200, 800, 1.0), (1920, 1040, 1.0), (2560, 1400, 1.25)] {
+            let mut c = Canvas::new(1, 1);
+            let mut frame = |a: &mut App| {
+                let start = std::time::Instant::now();
+                let mut px = 0;
+                for r in a.take_damage() {
+                    let (l, t) = (r.x.floor().max(0.0) as i32, r.y.floor().max(0.0) as i32);
+                    let (rr, b) = ((r.x + r.w).ceil().min(a.w) as i32, (r.y + r.h).ceil().min(a.h) as i32);
+                    let rows = (BLOCK as i32 / (rr - l)).max(1);
+                    let mut y = t;
+                    while y < b {
+                        let to = (y + rows).min(b);
+                        c.turn_to(a.w as i32, a.h as i32, [l, y, rr, to]);
+                        a.draw(&mut c);
+                        px += (rr - l) * (to - y);
+                        y = to;
+                    }
+                }
+                (start.elapsed().as_secs_f32() * 1000.0, px as f32 / 1000.0)
+            };
+            let show = |name: &str, times: &[(f32, f32)]| {
+                let mut t: Vec<f32> = times.iter().map(|t| t.0).collect();
+                t.sort_by(f32::total_cmp);
+                let px = times.iter().map(|t| t.1).sum::<f32>() / times.len() as f32;
+                println!(
+                    "{w}x{h} {name:<18} middle {:5.1} ms  worst {:5.1} ms  {px:6.0}k px  {} frames",
+                    t[t.len() / 2],
+                    t[t.len() - 1],
+                    t.len()
+                );
+            };
+            let mut a = App::new(5);
+            a.resize(w, h, scale);
+            let mut now = 1000;
+            show("start menu", &[frame(&mut a)]);
+            for (mode, name) in [(0, "Solitaire"), (4, "Spider"), (5, "FreeCell")] {
+                a.now = now;
+                a.enter(mode);
+                let mut t = Vec::new();
+                while a.wait() == Some(FRAME) {
+                    now += 7;
+                    a.tick(now);
+                    t.push(frame(&mut a));
+                }
+                show(&format!("{name} deal"), &t);
+                a.all();
+                show(&format!("{name} whole"), &[frame(&mut a)]);
+                let s = *a
+                    .slots()
+                    .iter()
+                    .rev()
+                    .find(|s| matches!(&a.game, Game::Cards(t) if t.role(s.pile) == Role::Column))
+                    .unwrap();
+                let (x, y) = s.rect.mid();
+                a.mouse_down(x, y, now);
+                let mut t = Vec::new();
+                for i in 0..100 {
+                    a.mouse_move(x - i as f32 * 5.0, y + (i as f32 * 0.2).sin() * 60.0, now);
+                    t.push(frame(&mut a));
+                }
+                show(&format!("{name} drag"), &t);
+                a.mouse_up(1.0, a.h - 1.0, now);
+                let mut t = Vec::new();
+                while a.wait() == Some(FRAME) {
+                    now += 7;
+                    a.tick(now);
+                    t.push(frame(&mut a));
+                }
+                show(&format!("{name} back"), &t);
+            }
+            a.enter(9);
+            show("Mahjong whole", &[frame(&mut a)]);
+            let (p, q) = match &a.game {
+                Game::Tiles(w) => w.hint().unwrap(),
+                _ => panic!(),
+            };
+            a.choose(p);
+            show("Mahjong choose", &[frame(&mut a)]);
+            a.choose(q);
+            show("Mahjong take", &[frame(&mut a)]);
+            a.enter(8);
+            show("Mines whole", &[frame(&mut a)]);
+            a.step(200, false);
+            show("Mines open", &[frame(&mut a)]);
         }
     }
 

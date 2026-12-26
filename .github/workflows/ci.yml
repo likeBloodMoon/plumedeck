@@ -54,3 +54,34 @@ jobs:
             target/release/plumedeck.exe
             scorecard.txt
             pictures
+
+  # A commit that says "Release" publishes the very file that was tested and
+  # weighed above, under the version in Cargo.toml.
+  release:
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release ')
+    needs: [check, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: plumedeck
+          path: built
+      - name: Checksum and notes
+        run: |
+          mkdir out && cp built/target/release/plumedeck.exe out/
+          (cd out && sha256sum plumedeck.exe > SHA256SUMS && cat SHA256SUMS)
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+          awk -v v="## $version" '$0==v{on=1;next} /^## /{on=0} on' CHANGELOG.md > notes.md
+      # gh attestation verify plumedeck.exe --repo likeBloodMoon/plumedeck
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: out/plumedeck.exe
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" out/plumedeck.exe out/SHA256SUMS --target "$GITHUB_SHA" --title "Plumedeck ${TAG#v}" --notes-file notes.md

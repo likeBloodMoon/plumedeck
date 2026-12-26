@@ -34,9 +34,25 @@ A test holds text to a contrast of 4.5 to 1 on all three cloths and their bars, 
 
 Besley for names and card numbers. It is a Clarendon, the kind of letter that has been on playing cards and game boxes since the 1800s. Archivo for everything you press or read. Sizes: 54, 30, 25 and 17 for Besley, 16 and 14.5 for Archivo.
 
-## Space and time
+## Space
 
-Distances are 8, 12, 16, 24 or 32. A card takes 170 ms to arrive and 90 ms when the game finishes itself. Nothing moves unless you moved it, except the feathers after a win, which stop after four seconds.
+Distances are 8, 12, 16, 24 or 32.
+
+## Motion
+
+Things start quickly and land gently, and nothing moves unless you moved it. The exception is the feathers after a win, which stop after four seconds. With animations off in Windows, everything happens at once.
+
+| What | Time |
+|---|---|
+| A card lifts, a button lights up | 110 ms |
+| A card goes to its place, higher in the middle of its way | 190 ms, a little more when it is far |
+| A card turns over | as long as it travels |
+| A square of Mines opens, in rings from where you clicked | 190 ms each |
+| Two matching tiles meet and leave | 360 ms |
+| The start menu changes its picture, and the feather glides to the name | 300 ms |
+| The result comes in | 380 ms |
+
+Every picture is ready within one refresh of a 165 Hz screen in normal play. `PLUME_BENCH=1 cargo test --release bench -- --nocapture` measures it, and `PLUME_FILM=folder cargo test film` writes the animations as pictures.
 
 ## Pictures
 

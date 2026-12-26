@@ -226,6 +226,59 @@ pub struct Canvas {
     pub part: [i32; 4],
     clip: [i32; 4],
     acc: Vec<f32>,
+    weave: (Color, Vec<u32>),
+    stamps: Vec<Stamp>,
+    turn: u32,
+}
+
+struct Stamp {
+    key: u32,
+    w: i32,
+    h: i32,
+    /// Colours already dimmed by how solid they are, which is the top byte.
+    px: Vec<u32>,
+    /// Per row, where its longest solid or empty run starts and ends.
+    runs: Vec<(u16, u16)>,
+    used: u32,
+}
+
+/// The most pixels all stamps together may hold: 24 MB. Only a window that
+/// fills a large screen gets near it, and at rest all of it goes back.
+const STAMPS: usize = 6 << 20;
+
+/// The longest run of pixels that are all solid, or all empty.
+fn longest(row: &[u32]) -> (u16, u16) {
+    let kind = |p: u32| if p >> 24 == 255 { 1 } else { (p == 0) as u8 * 2 };
+    let (mut best, mut from) = ((0, 0), 0);
+    for i in 1..=row.len() {
+        if i == row.len() || kind(row[i]) != kind(row[from]) {
+            if kind(row[from]) != 0 && i - from > best.1 - best.0 {
+                best = (from, i);
+            }
+            from = i;
+        }
+    }
+    (best.0 as u16, best.1 as u16)
+}
+
+/// Every part of a dimmed colour times `k` / 256.
+fn dim(p: u32, k: u32) -> u32 {
+    let rb = (((p & 0xFF_00FF) * k) >> 8) & 0xFF_00FF;
+    let ag = (((p >> 8) & 0xFF_00FF) * k) & 0xFF00_FF00;
+    rb | ag
+}
+fn blur(a: u32, b: u32, t: u32) -> u32 {
+    dim(a, 256 - t) + dim(b, t)
+}
+/// Lays a dimmed colour over a pixel.
+#[inline(always)]
+fn lay(d: &mut u32, p: u32) {
+    let a = p >> 24;
+    if a == 255 {
+        *d = p & 0xFF_FFFF;
+    } else if a > 0 {
+        *d = (p & 0xFF_FFFF) + (dim(*d, 256 - a - (a >> 7)) & 0xFF_FFFF);
+    }
 }
 
 /// Pixels in the largest piece drawn at once.
@@ -252,7 +305,15 @@ impl Canvas {
             part: [0, 0, w, h],
             clip: [0, 0, w, h],
             acc: Vec::new(),
+            weave: (0, Vec::new()),
+            stamps: Vec::new(),
+            turn: 0,
         }
+    }
+
+    /// Gives back all memory but the canvas itself.
+    pub fn rest(&mut self) {
+        *self = Self::new(0, 0);
     }
 
     /// Goes on to another part of the same picture, in the same memory.
@@ -416,20 +477,185 @@ impl Canvas {
     /// Cloth: one colour, woven. Every thread is a little lighter or darker
     /// than the next, and always the same one is.
     pub fn cloth(&mut self, color: Color) {
-        let c = self.clip;
-        let threads: [u32; 16] = std::array::from_fn(|i| {
-            let by = i as i32 / 2 - 4;
-            let ch = |s: u32| ((((color >> s) & 255) as i32 + by).clamp(0, 255) as u32) << s;
-            ch(16) | ch(8) | ch(0)
-        });
-        for y in c[1]..c[3] {
-            let at = self.at(c[0], y);
-            let down = (y as u32).wrapping_mul(0x9E37_79B1);
-            for x in c[0]..c[2] {
-                let h = ((x as u32).wrapping_mul(0x85EB_CA6B) ^ down).wrapping_mul(0xC2B2_AE35);
+        const N: usize = 256;
+        if self.weave.0 != color || self.weave.1.is_empty() {
+            let threads: [u32; 16] = std::array::from_fn(|i| {
+                let by = i as i32 / 2 - 4;
+                let ch = |s: u32| ((((color >> s) & 255) as i32 + by).clamp(0, 255) as u32) << s;
+                ch(16) | ch(8) | ch(0)
+            });
+            let one = |i: usize| {
+                let (x, y) = (i % N, i / N);
+                let h = ((x as u32).wrapping_mul(0x85EB_CA6B) ^ (y as u32).wrapping_mul(0x9E37_79B1)).wrapping_mul(0xC2B2_AE35);
                 // Over and under, like a real weave.
-                let over = ((x ^ y) & 1) as usize * 4;
-                self.px[at + (x - c[0]) as usize] = threads[(h >> 29) as usize + over];
+                threads[(h >> 29) as usize + ((x ^ y) & 1) * 4]
+            };
+            self.weave = (color, (0..N * N).map(one).collect());
+        }
+        let c = self.clip;
+        for y in c[1]..c[3] {
+            let row = &self.weave.1[(y as usize % N) * N..][..N];
+            let mut x = c[0];
+            while x < c[2] {
+                let from = x as usize % N;
+                let n = (N - from).min((c[2] - x) as usize);
+                let at = ((y - self.part[1]) * (self.part[2] - self.part[0]) + x - self.part[0]) as usize;
+                self.px[at..at + n].copy_from_slice(&row[from..from + n]);
+                x += n as i32;
+            }
+        }
+    }
+
+    /// Finds or draws a stamp: a small picture with see-through parts, kept
+    /// so that a card in motion is copied and not drawn anew each time.
+    /// `draw` gets a canvas of `w` by `h`.
+    pub fn stamp(&mut self, key: u32, w: i32, h: i32, draw: impl Fn(&mut Canvas)) -> usize {
+        self.keep(key, w, h, false, draw)
+    }
+
+    /// A stamp without see-through parts, in half the time.
+    pub fn scene(&mut self, key: u32, w: i32, h: i32, draw: impl Fn(&mut Canvas)) -> usize {
+        self.keep(key, w, h, true, draw)
+    }
+
+    fn keep(&mut self, key: u32, w: i32, h: i32, solid: bool, draw: impl Fn(&mut Canvas)) -> usize {
+        self.turn += 1;
+        if let Some(i) = self.stamps.iter().position(|s| (s.key, s.w, s.h) == (key, w, h)) {
+            self.stamps[i].used = self.turn;
+            return i;
+        }
+        let size = (w * h) as usize;
+        while self.stamps.iter().map(|s| s.px.len()).sum::<usize>() + size > STAMPS && !self.stamps.is_empty() {
+            let old = (0..self.stamps.len()).min_by_key(|i| self.stamps[*i].used).unwrap_or(0);
+            self.stamps.swap_remove(old);
+        }
+        // Drawn on black and on white: the difference is what shows through.
+        let mut dark = Canvas::new(w, h);
+        draw(&mut dark);
+        if solid {
+            dark.px.iter_mut().for_each(|p| *p |= 0xFF00_0000);
+        } else {
+            let mut light = Canvas::new(w, h);
+            light.px.fill(0xFF_FFFF);
+            draw(&mut light);
+            for (d, l) in dark.px.iter_mut().zip(&light.px) {
+                let through = [0, 8, 16].map(|s| ((l >> s) & 255).saturating_sub((*d >> s) & 255));
+                let through = through[0].max(through[1]).max(through[2]);
+                *d = (*d & 0xFF_FFFF) | ((255 - through) << 24);
+            }
+        }
+        self.stamps.push(Stamp {
+            key,
+            w,
+            h,
+            runs: dark.px.chunks_exact(w as usize).map(longest).collect(),
+            px: dark.px,
+            used: self.turn,
+        });
+        self.stamps.len() - 1
+    }
+
+    /// Copies a stamp with its corner at (x, y). `fade` 1 is solid, 0 gone.
+    pub fn put(&mut self, stamp: usize, x: i32, y: i32, fade: f32) {
+        let s = &self.stamps[stamp];
+        let c = self.clip;
+        let (l, r) = (x.max(c[0]), (x + s.w).min(c[2]));
+        let (t, b) = (y.max(c[1]), (y + s.h).min(c[3]));
+        if l >= r || t >= b {
+            return;
+        }
+        let k = (fade.clamp(0.0, 1.0) * 256.0) as u32;
+        let wide = self.part[2] - self.part[0];
+        for row in t..b {
+            let line = &s.px[((row - y) * s.w) as usize..][..s.w as usize];
+            let to = ((row - self.part[1]) * wide + l - self.part[0]) as usize;
+            let line = &line[(l - x) as usize..(r - x) as usize];
+            let out = &mut self.px[to..to + line.len()];
+            if k < 256 {
+                for (d, p) in out.iter_mut().zip(line) {
+                    lay(d, dim(*p, k));
+                }
+                continue;
+            }
+            // The run in the middle is copied or skipped as a whole.
+            let run = s.runs[(row - y) as usize];
+            let inside = |v: u16| ((v as i32).clamp(l - x, r - x) - (l - x)) as usize;
+            let (a, b) = (inside(run.0), inside(run.1));
+            for (d, p) in out[..a].iter_mut().zip(&line[..a]) {
+                lay(d, *p);
+            }
+            if b > a && line[a] != 0 {
+                out[a..b].copy_from_slice(&line[a..b]);
+                // The top byte is not part of the picture's colour, and
+                // Windows ignores it.
+            }
+            for (d, p) in out[b..].iter_mut().zip(&line[b..]) {
+                lay(d, *p);
+            }
+        }
+    }
+
+    /// Copies a stamp into `r`, stretched or squeezed.
+    pub fn put_in(&mut self, stamp: usize, r: Rect, fade: f32) {
+        let s = &self.stamps[stamp];
+        let c = self.clip;
+        let (l, rr) = ((r.x.floor() as i32).max(c[0]), ((r.x + r.w).ceil() as i32).min(c[2]));
+        let (t, b) = ((r.y.floor() as i32).max(c[1]), ((r.y + r.h).ceil() as i32).min(c[3]));
+        if l >= rr || t >= b || r.w < 1.0 || r.h < 1.0 {
+            return;
+        }
+        let k = (fade.clamp(0.0, 1.0) * 256.0) as u32;
+        let (sx, sy) = (s.w as f32 / r.w, s.h as f32 / r.h);
+        let wide = self.part[2] - self.part[0];
+        if r.h as i32 == s.h && r.y.fract() == 0.0 {
+            // Only narrower, as a card that turns: one row at a time, with
+            // the empty middle of a shadow left out. 16.16 fixed point.
+            let step = (sx * 65536.0) as i32;
+            let first = (((l as f32 + 0.5 - r.x) * sx - 0.5) * 65536.0) as i32;
+            for y in t..b {
+                let row = y - r.y as i32;
+                let line = &s.px[(row * s.w) as usize..][..s.w as usize];
+                let run = s.runs[row as usize];
+                let hollow = run.1 > run.0 && line[run.0 as usize] == 0;
+                let (from, to) = if hollow { (run.0 as i32 + 1, run.1 as i32 - 1) } else { (0, 0) };
+                let at = ((y - self.part[1]) * wide + l - self.part[0]) as usize;
+                let out = &mut self.px[at..at + (rr - l) as usize];
+                let mut u = first;
+                let mut i = 0;
+                while i < out.len() {
+                    let x = u >> 16;
+                    if x >= from && x < to {
+                        let skip = (((to << 16) - u) / step + 1) as usize;
+                        i += skip;
+                        u += step * skip as i32;
+                        continue;
+                    }
+                    let get = |x: i32| line.get(x as usize).copied().unwrap_or(0);
+                    let p = blur(get(x), get(x + 1), ((u & 0xFFFF) >> 8) as u32);
+                    lay(&mut out[i], if k == 256 { p } else { dim(p, k) });
+                    i += 1;
+                    u += step;
+                }
+            }
+            return;
+        }
+        let get = |x: i32, y: i32| {
+            if x < 0 || y < 0 || x >= s.w || y >= s.h {
+                0
+            } else {
+                s.px[(y * s.w + x) as usize]
+            }
+        };
+        for y in t..b {
+            let v = (y as f32 + 0.5 - r.y) * sy - 0.5;
+            let (y0, fy) = (v.floor() as i32, ((v - v.floor()) * 256.0) as u32);
+            for x in l..rr {
+                let u = (x as f32 + 0.5 - r.x) * sx - 0.5;
+                let (x0, fx) = (u.floor() as i32, ((u - u.floor()) * 256.0) as u32);
+                let top = blur(get(x0, y0), get(x0 + 1, y0), fx);
+                let low = blur(get(x0, y0 + 1), get(x0 + 1, y0 + 1), fx);
+                let at = ((y - self.part[1]) * wide + x - self.part[0]) as usize;
+                lay(&mut self.px[at], dim(blur(top, low, fy), k));
             }
         }
     }

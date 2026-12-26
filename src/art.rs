@@ -239,15 +239,54 @@ pub fn rank_text(r: u8) -> &'static str {
     ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"][r as usize]
 }
 
-/// Draws a card into `r`. `lift` is how far it is off the table, 0 to 1.
+// Keys of the stamps, by what they show.
+const SHADOW: u32 = 0x1_0000;
+const TILE: u32 = 0x2_0000;
+const SQUARE: u32 = 0x3_0000;
+/// From here on, keys for pictures of whole screens' parts.
+pub const PICTURE: u32 = 0x4_0000;
+
+/// Draws a card into `r`, which lies on whole pixels. `lift` is how far it
+/// is off the table, 0 to 1.
 pub fn card(c: &mut Canvas, r: Rect, card: Card, lift: f32) {
+    turned_card(c, r, card, lift, 1.0);
+}
+
+/// A card seen while it turns over: `open` 1 is flat, 0 stands on edge.
+pub fn turned_card(c: &mut Canvas, r: Rect, card: Card, lift: f32, open: f32) {
     let u = r.w / 100.0;
-    if c.hides(r.grow(u * (8.0 + 14.0 * lift))) {
+    let step = (lift * 8.0).round();
+    let up = step / 8.0;
+    let m = (u * (8.0 + 18.0 * up)).ceil();
+    if c.hides(r.grow(m)) {
         return;
     }
-    c.shadow(r, 6.0 * u, u * (4.0 + 13.0 * lift), u * (1.5 + 6.0 * lift), 0.38);
-    if !c.hides(r) {
-        card_on(c, Place::at(r.x, r.y, 1.0).scale(u, r.h / TALL), card);
+    let size = Rect::new(0.0, 0.0, r.w, r.h);
+    let shade = c.stamp(SHADOW + step as u32, (r.w + 2.0 * m) as i32, (r.h + 2.0 * m) as i32, |c| {
+        c.shadow(
+            Rect { x: m, y: m, ..size },
+            6.0 * u,
+            u * (4.0 + 13.0 * up),
+            u * (1.5 + 6.0 * up),
+            0.38,
+        );
+    });
+    let body = |c: &mut Canvas| {
+        c.stamp(card as u32, r.w as i32, r.h as i32, |c| {
+            card_on(c, Place::at(0.0, 0.0, 1.0).scale(u, size.h / TALL), card);
+        })
+    };
+    if open >= 0.999 {
+        c.put(shade, (r.x - m) as i32, (r.y - m) as i32, 1.0);
+        if !c.hides(r) {
+            let body = body(c);
+            c.put(body, r.x as i32, r.y as i32, 1.0);
+        }
+    } else {
+        let squeeze = |r: Rect| Rect::new(r.x + r.w * (1.0 - open) / 2.0, r.y, r.w * open, r.h);
+        c.put_in(shade, squeeze(r.grow(m)), 1.0);
+        let body = body(c);
+        c.put_in(body, squeeze(r), 1.0);
     }
 }
 
@@ -456,7 +495,19 @@ const BLUE: Color = 0xFF2F_5488;
 /// How thick a tile is, as a share of its width.
 pub const THICK: f32 = 0.11;
 
-pub fn tile(c: &mut Canvas, r: Rect, t: u8, free: bool, chosen: bool) {
+pub fn tile(c: &mut Canvas, r: Rect, t: u8, free: bool, chosen: bool, fade: f32) {
+    let m = (r.w * 0.26).ceil();
+    if fade <= 0.0 || c.hides(r.grow(m)) {
+        return;
+    }
+    let key = TILE + ((t as u32) << 2) + ((free as u32) << 1) + chosen as u32;
+    let s = c.stamp(key, (r.w + 2.0 * m) as i32, (r.h + 2.0 * m) as i32, |c| {
+        whole_tile(c, Rect::new(m, m, r.w, r.h), t, free, chosen);
+    });
+    c.put(s, (r.x - m) as i32, (r.y - m) as i32, fade);
+}
+
+fn whole_tile(c: &mut Canvas, r: Rect, t: u8, free: bool, chosen: bool) {
     let u = r.w / 100.0;
     let d = THICK * r.w;
     if c.hides(Rect::new(r.x - d * 2.0, r.y - 3.0 * u, r.w + d * 3.0, r.h + d * 3.0)) {
@@ -646,6 +697,7 @@ fn cane(c: &mut Canvas, p: Place, h: f32, color: Color) {
 
 // ------------------------------------------------------------------ Mines
 
+#[derive(Clone, Copy, PartialEq)]
 pub enum Square {
     Shut,
     Flag,
@@ -657,10 +709,29 @@ pub enum Square {
     Open(usize),
 }
 
-pub fn square(c: &mut Canvas, r: Rect, s: Square) {
-    if c.hides(r.grow(2.0)) {
+/// Draws a square. `size` 1 fills its place; `fade` 1 is solid.
+pub fn square(c: &mut Canvas, r: Rect, s: Square, size: f32, fade: f32) {
+    if c.hides(r.grow(3.0 + r.w * (size - 1.0).max(0.0))) {
         return;
     }
+    let key = match s {
+        Square::Open(n) => n as u32,
+        Square::Shut => 10,
+        Square::Flag => 11,
+        Square::Wrong => 12,
+        Square::Mine { hit } => 13 + hit as u32,
+    };
+    let i = c.stamp(SQUARE + key, r.w as i32, r.h as i32 + 2, |c| {
+        whole_square(c, Rect::new(0.0, 0.0, r.w, r.h), s);
+    });
+    if size == 1.0 {
+        return c.put(i, r.x as i32, r.y as i32, fade);
+    }
+    let by = (1.0 - size) / 2.0;
+    c.put_in(i, Rect::new(r.x + r.w * by, r.y + r.h * by, r.w * size, (r.h + 2.0) * size), fade);
+}
+
+fn whole_square(c: &mut Canvas, r: Rect, s: Square) {
     let u = r.w / 100.0;
     let p = Place::at(r.x + r.w / 2.0, r.y + r.h / 2.0, u);
     let r = r.grow(-3.5 * u);
@@ -763,7 +834,7 @@ pub mod tests {
         c.cloth(TABLES[1].0);
         for t in 0..42u8 {
             let r = Rect::new(30.0 + (t % 9) as f32 * 90.0, 20.0 + (t / 9) as f32 * 115.0, 78.0, 100.0);
-            tile(&mut c, r, t, t % 9 != 8, t == 3);
+            tile(&mut c, r, t, t % 9 != 8, t == 3, 1.0);
         }
         for i in 0..12 {
             let r = Rect::new(860.0 + (i % 4) as f32 * 52.0, 30.0 + (i / 4) as f32 * 52.0, 52.0, 52.0);
@@ -774,7 +845,7 @@ pub mod tests {
                 10 => Square::Wrong,
                 _ => Square::Mine { hit: true },
             };
-            square(&mut c, r, s);
+            square(&mut c, r, s, 1.0, 1.0);
         }
         write(&c, &format!("{dir}/tiles.ppm"));
     }
